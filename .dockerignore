@@ -1,0 +1,9 @@
+.git
+# app/ needed by frontend build (context is repo root); only drop heavy dirs
+app/node_modules
+app/.svelte-kit
+app/build
+app/dist
+minio-data/
+tmp/
+**/*_test.go

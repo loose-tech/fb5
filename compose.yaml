@@ -1,0 +1,122 @@
+# Dev stack. Self-watching via bind mounts + in-container watchers
+# (entr for Go, vite for Svelte) — no compose watch needed.
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "9008:80"
+    volumes:
+      - ./nginx.dev.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      frontend:
+        condition: service_started
+      backend:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: dockerfile
+      target: frontend-dev
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:9008/api}
+    volumes:
+      # vite watches these; node_modules stays in the image
+      - ./app/src:/app/app/src
+      - ./app/static:/app/app/static
+
+  backend:
+    build:
+      context: .
+      dockerfile: dockerfile
+      target: backend-dev
+    ports:
+      - "8081:8081"
+    environment:
+      APP_ENV: development
+      PORT: "8081"
+      DB_URL: postgres://devuser:devpass@postgres:5432/loosetech_dev?sslmode=disable
+      REDIS_ADDR: redis:6379
+      S3_ENDPOINT: minio:9000
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin123
+      S3_QUARANTINE_BUCKET: quarantine
+      S3_CLEAN_BUCKET: clean-cdn
+      CDN_BASE_URL: http://localhost:9008/cdn
+      CDN_SIGNING_SECRET: dev-secret-change-in-prod
+    volumes:
+      # entr inside the container watches the whole module -> any .go change
+      # rebuilds + restarts
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 120s # go run compiles on first start
+
+  postgres:
+    image: postgres:17-alpine
+    # no host ports: user's own postgres already on 5432; reachable as `postgres` in-network
+    environment:
+      POSTGRES_USER: devuser
+      POSTGRES_PASSWORD: devpass
+      POSTGRES_DB: loosetech_dev
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devuser -d loosetech_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    # no host ports: user's own redis already on 6379; reachable as `redis` in-network
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Official minio images are no longer publicly pullable; bitnamilegacy keeps a
+  # drop-in (same MINIO_ROOT_* env, S3 API). Buckets + CDN policy are self-inited
+  # by the backend on boot (initStorage in main/main.go).
+  minio:
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    ports:
+      - "9002:9000" # S3 API (host 9000 already taken)
+      - "9003:9001" # Web Console
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    # bitnami image runs as uid 1001; named volumes are root-owned, run as root
+    # so minio can write /data
+    user: "0"
+    command: ["minio", "server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:

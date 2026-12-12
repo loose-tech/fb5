@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# default for local dev; inside compose the container env wins
+export DB_URL="${DB_URL:-postgres://postgres:Password1@localhost:53809/benta?sslmode=disable}"
+
+usage() {
+	cat <<'EOF'
+Usage: ./dev <command> [args]
+
+Commands:
+  app                       Start the SvelteKit dev server (ensures compose stack up)
+  run                       Rebuild+rerun go ./main on .go file changes (ensures local db)
+  db                        (re)create the bentadb container
+  db connect | db -c        Open a psql shell on the dev database
+  test [pkgs...]            Run go tests (ensures local db)
+  test -db [pkgs...]        Recreate the database, then run go tests
+  compose [args...]         docker compose up -d (self-watching stack, default no args)
+  prod                      Prod stack from root .env (creates .env from .env.example if missing)
+  prod down                 Stop prod stack
+
+Examples:
+  ./dev app
+  ./dev run
+  ./dev db
+  ./dev db connect
+  ./dev test
+  ./dev test -db ./server
+  ./dev compose
+  ./dev prod
+EOF
+}
+
+newdb() {
+	echo "Restarting bentadb container..."
+	docker rm -f bentadb || true
+	docker run --name bentadb \
+		-e POSTGRES_PASSWORD=Password1 \
+		-e POSTGRES_DB=benta \
+		--network my-db-net \
+		-p 53809:5432 \
+		-d postgres
+
+	echo "Waiting for $DB_URL"
+	until docker exec bentadb pg_isready -U postgres >/dev/null 2>&1; do
+		sleep 1
+	done
+	sleep 2
+}
+
+have_docker() { command -v docker >/dev/null 2>&1; }
+
+ensure_local_db() {
+	if docker exec bentadb pg_isready -U postgres >/dev/null 2>&1; then
+		return 0
+	fi
+	echo "bentadb not running, creating..."
+	newdb
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+	app)
+		# frontend needs backend + nginx (and CDN minio) -> ensure stack up
+		if have_docker; then
+			docker compose up -d
+		fi
+		cd app && pnpm dev --host 0.0.0.0
+		;;
+	run)
+		# -n: works without a tty (inside containers too)
+		if have_docker; then
+			ensure_local_db
+		fi
+		find . -name "*.go" | entr -n -r go run "./main"
+		;;
+	db)
+		if [[ "${1:-}" == "connect" || "${1:-}" == "-c" ]]; then
+			psql "$DB_URL"
+		else
+			echo "creating new db"
+			newdb
+		fi
+		;;
+	test)
+		if [[ "${1:-}" == "-db" ]]; then
+			shift
+			newdb
+			sleep 3
+		else
+			if have_docker; then
+				ensure_local_db
+			fi
+		fi
+		go test "${@:-./...}"
+		;;
+	compose)
+		docker compose up -d "$@"
+		;;
+	prod)
+		if [[ ! -f .env ]]; then
+			cp .env.example .env
+			echo ".env created from .env.example — edit it, then rerun ./dev prod"
+			exit 0
+		fi
+		if [[ "${1:-}" == "down" ]]; then
+			docker compose -p bentahan-prod -f compose.prod.yaml down
+		else
+			docker compose -p bentahan-prod -f compose.prod.yaml up -d --build
+		fi
+		;;
+	""|-h|--help|help)
+		usage
+		;;
+	*)
+		echo "unknown command: $cmd" >&2
+		usage
+		exit 1
+		;;
+esac
