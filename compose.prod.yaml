@@ -7,7 +7,7 @@ services:
       dockerfile: dockerfile
       target: nginx-prod
       args:
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:9008/api}
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5000/api}
     ports:
       - "9008:80"
     depends_on:

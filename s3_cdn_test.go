@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -53,12 +52,6 @@ func (m *memRepo) UpdateStatus(_ context.Context, fileID string, status fb5.Secu
 	return nil
 }
 
-func (m *memRepo) setPublic(fileID string) {
-	rec := m.recs[fileID]
-	rec.IsPublic = true
-	m.recs[fileID] = rec
-}
-
 // 1x1 transparent PNG, valid magic bytes
 var pngBytes = func() []byte {
 	raw, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -98,7 +91,6 @@ func TestS3CDNE2E(t *testing.T) {
 		}
 	}
 
-	// CDN bucket must be anonymously readable (equivalent of `mc anonymous set download`).
 	publicReadPolicy := `{
   "Version": "2012-10-17",
   "Statement": [
@@ -125,143 +117,119 @@ func TestS3CDNE2E(t *testing.T) {
 		MaxSizeBytes:     1 << 20,
 	})
 
-	t.Run("clean png promoted and served via CDN", func(t *testing.T) {
-		ticket, err := vault.Upload(ctx, fb5.UploadRequest{
+	t.Run("clean png saved and served via CDN", func(t *testing.T) {
+		res, err := vault.Upload(ctx, fb5.UploadRequest{
 			OwnerID:      "user-1",
 			DisplayName:  "pixel.png",
 			DeclaredMIME: "image/png",
 			SizeBytes:    int64(len(pngBytes)),
+			State:        fb5.StatePublic,
+			Body:         bytes.NewReader(pngBytes),
 		})
 		if err != nil {
 			t.Fatalf("upload: %v", err)
 		}
-		objKey := repo.recs[ticket.FileID].ObjectKey
+		objKey := repo.recs[res.FileID].ObjectKey
 		defer store.Delete(ctx, quarantine, objKey)
 		defer store.Delete(ctx, clean, objKey)
 
-		if ticket.UploadURL == "" || ticket.RequiredHeaders["Content-Type"] != "image/png" {
-			t.Fatalf("bad ticket: %+v", ticket)
+		if res.Status != fb5.StatusClean {
+			t.Fatalf("expected clean, got %s", res.Status)
+		}
+		if !strings.HasPrefix(res.URL, "http://localhost:9008/cdn/") {
+			t.Fatalf("unexpected CDN URL: %s", res.URL)
 		}
 
-		// Presigned PUT to quarantine
-		putReq, err := http.NewRequest(http.MethodPut, ticket.UploadURL, bytes.NewReader(pngBytes))
-		if err != nil {
-			t.Fatalf("put request: %v", err)
-		}
-		putReq.Header.Set("Content-Type", "image/png")
-		putReq.ContentLength = int64(len(pngBytes))
-		putRes, err := http.DefaultClient.Do(putReq)
-		if err != nil {
-			t.Fatalf("presigned PUT: %v", err)
-		}
-		putRes.Body.Close()
-		if putRes.StatusCode != http.StatusOK {
-			t.Fatalf("presigned PUT status %d, body: %s", putRes.StatusCode, readBody(putRes))
-		}
-
-		// Finalize: magic-byte sniff + promote quarantine -> clean
-		status, err := vault.Finalize(ctx, ticket.FileID)
-		if err != nil {
-			t.Fatalf("finalize: %v", err)
-		}
-		if status != fb5.StatusClean {
-			t.Fatalf("expected clean, got %s", status)
-		}
-
-		// Quarantine copy removed after promotion
+		// quarantine copy removed after promotion
 		if _, err := store.Open(ctx, quarantine, objKey); err == nil {
 			t.Fatal("quarantine object still present after promotion")
 		}
 
-		// Public file -> unsigned CDN URL
-		repo.setPublic(ticket.FileID)
-		view, err := vault.View(ctx, ticket.FileID, fb5.ViewOptions{ViewerID: "user-1"})
-		if err != nil {
-			t.Fatalf("view: %v", err)
-		}
-		if !strings.HasPrefix(view.URL, "http://localhost:9008/cdn/") {
-			t.Fatalf("unexpected CDN URL: %s", view.URL)
-		}
-
-		// Fetch through nginx CDN proxy
-		res, err := http.Get(view.URL)
+		// fetch through nginx CDN proxy
+		httpRes, err := http.Get(res.URL)
 		if err != nil {
 			t.Fatalf("CDN GET: %v", err)
 		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("CDN GET status %d", res.StatusCode)
+		defer httpRes.Body.Close()
+		if httpRes.StatusCode != http.StatusOK {
+			t.Fatalf("CDN GET status %d", httpRes.StatusCode)
 		}
-		body, _ := io.ReadAll(res.Body)
+		body, _ := io.ReadAll(httpRes.Body)
 		if !bytes.Equal(body, pngBytes) {
 			t.Fatalf("CDN body mismatch: got %d bytes, want %d", len(body), len(pngBytes))
 		}
-		if res.Header.Get("X-Content-Type-Options") != "nosniff" {
-			t.Fatalf("missing nosniff header, got: %v", res.Header)
+		if httpRes.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("missing nosniff header, got: %v", httpRes.Header)
 		}
 	})
 
-	t.Run("html payload blocked, quarantined download allowed", func(t *testing.T) {
-		ticket, err := vault.Upload(ctx, fb5.UploadRequest{
+	t.Run("protected png returns signed URL", func(t *testing.T) {
+		res, err := vault.Upload(ctx, fb5.UploadRequest{
 			OwnerID:      "user-2",
-			DisplayName:  "fake.png",
-			DeclaredMIME: "image/png", // lies about content
-			SizeBytes:    int64(len(htmlBytes)),
+			DisplayName:  "secret.png",
+			DeclaredMIME: "image/png",
+			SizeBytes:    int64(len(pngBytes)),
+			State:        fb5.StateProtected,
+			Body:         bytes.NewReader(pngBytes),
 		})
 		if err != nil {
 			t.Fatalf("upload: %v", err)
 		}
-		objKey := repo.recs[ticket.FileID].ObjectKey
+		objKey := repo.recs[res.FileID].ObjectKey
+		defer store.Delete(ctx, clean, objKey)
+
+		if res.Status != fb5.StatusClean || res.URL == "" {
+			t.Fatalf("expected clean signed URL, got %+v", res)
+		}
+		// minio presigned URL: S3 signature + original download filename
+		if !strings.Contains(res.URL, "X-Amz-Signature") || !strings.Contains(res.URL, "response-content-disposition") {
+			t.Fatalf("expected S3 presigned URL with download name, got: %s", res.URL)
+		}
+
+		// signed URL still serves through nginx (token verification is CDN-side in prod)
+		httpRes, err := http.Get(res.URL)
+		if err != nil {
+			t.Fatalf("signed GET: %v", err)
+		}
+		httpRes.Body.Close()
+		if httpRes.StatusCode != http.StatusOK {
+			t.Fatalf("signed GET status %d", httpRes.StatusCode)
+		}
+	})
+
+	t.Run("html payload blocked, quarantined download allowed", func(t *testing.T) {
+		res, err := vault.Upload(ctx, fb5.UploadRequest{
+			OwnerID:      "user-3",
+			DisplayName:  "fake.png",
+			DeclaredMIME: "image/png", // lies about content
+			SizeBytes:    int64(len(htmlBytes)),
+			Body:         bytes.NewReader(htmlBytes),
+		})
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		objKey := repo.recs[res.FileID].ObjectKey
 		defer store.Delete(ctx, quarantine, objKey)
 		defer store.Delete(ctx, clean, objKey)
 
-		putReq, _ := http.NewRequest(http.MethodPut, ticket.UploadURL, bytes.NewReader(htmlBytes))
-		putReq.Header.Set("Content-Type", "image/png")
-		putReq.ContentLength = int64(len(htmlBytes))
-		putRes, err := http.DefaultClient.Do(putReq)
-		if err != nil {
-			t.Fatalf("presigned PUT: %v", err)
+		if res.Status != fb5.StatusInsecure {
+			t.Fatalf("expected insecure, got %s", res.Status)
 		}
-		putRes.Body.Close()
-
-		status, err := vault.Finalize(ctx, ticket.FileID)
-		if err != nil {
-			t.Fatalf("finalize: %v", err)
-		}
-		if status != fb5.StatusInsecure {
-			t.Fatalf("expected insecure, got %s", status)
+		if res.URL == "" || res.Warning == "" {
+			t.Fatalf("expected quarantine URL + warning, got %+v", res)
 		}
 
-		// Blocked by default
-		if _, err := vault.View(ctx, ticket.FileID, fb5.ViewOptions{ViewerID: "user-2"}); !errors.Is(err, fb5.ErrFileInsecure) {
-			t.Fatalf("expected ErrFileInsecure, got %v", err)
-		}
-
-		// Explicit opt-in: forced-download quarantine URL
-		view, err := vault.View(ctx, ticket.FileID, fb5.ViewOptions{ViewerID: "user-2", AllowInsecure: true})
-		if err != nil {
-			t.Fatalf("view allow-insecure: %v", err)
-		}
-		if view.URL == "" || view.Headers["Content-Disposition"] == "" {
-			t.Fatalf("missing download URL/headers: %+v", view)
-		}
-
-		res, err := http.Get(view.URL)
+		httpRes, err := http.Get(res.URL)
 		if err != nil {
 			t.Fatalf("quarantine GET: %v", err)
 		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("quarantine GET status %d", res.StatusCode)
+		defer httpRes.Body.Close()
+		if httpRes.StatusCode != http.StatusOK {
+			t.Fatalf("quarantine GET status %d", httpRes.StatusCode)
 		}
-		body, _ := io.ReadAll(res.Body)
+		body, _ := io.ReadAll(httpRes.Body)
 		if !bytes.Equal(body, htmlBytes) {
 			t.Fatal("quarantine body mismatch")
 		}
 	})
-}
-
-func readBody(res *http.Response) string {
-	b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-	return string(b)
 }

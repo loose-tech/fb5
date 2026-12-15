@@ -6,8 +6,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -67,55 +65,6 @@ func initStorage() *fb5.MinioStore {
 	return store
 }
 
-// memRepo — sample in-memory fb5.Repo (swap for a DB-backed repo later).
-// Public/private comes from the upload request, not forced here.
-type memRepo struct {
-	mu   sync.Mutex
-	recs map[string]fb5.FileRecord
-}
-
-func newMemRepo() *memRepo { return &memRepo{recs: make(map[string]fb5.FileRecord)} }
-
-func (m *memRepo) Create(_ context.Context, rec fb5.FileRecord) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.recs[rec.ID] = rec
-	return nil
-}
-
-func (m *memRepo) Get(_ context.Context, id string) (fb5.FileRecord, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec, ok := m.recs[id]
-	if !ok {
-		return fb5.FileRecord{}, fb5.ErrFileNotFound
-	}
-	return rec, nil
-}
-
-func (m *memRepo) UpdateStatus(_ context.Context, id string, status fb5.SecurityStatus, reason string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec, ok := m.recs[id]
-	if !ok {
-		return fb5.ErrFileNotFound
-	}
-	rec.Status = status
-	rec.Reason = reason
-	m.recs[id] = rec
-	return nil
-}
-
-func (m *memRepo) List() []fb5.FileRecord {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]fb5.FileRecord, 0, len(m.recs))
-	for _, r := range m.recs {
-		out = append(out, r)
-	}
-	return out
-}
-
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -151,17 +100,24 @@ func main() {
 		port = "5000"
 	}
 
-	gin.SetMode(gin.ReleaseMode)
-
 	serve := gin.New()
 	serve.Use(gin.Logger(), gin.Recovery(), cors())
 
-	// root healthz for the compose healthcheck (wget localhost:8081/healthz)
-	serve.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	// postgres from compose — metadata + migrations live here
+	db, err := fb5.OpenDB()
+	if err != nil {
+		log.Fatalf("db: %v", err)
+	}
+	defer db.Close()
 
-	repo := newMemRepo()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := fb5.RunMigrations(ctx, db); err != nil {
+		cancel()
+		log.Fatalf("migrations: %v", err)
+	}
+	cancel()
+
+	repo := fb5.NewSQLRepo(db)
 	var vault fb5.FileVault
 	if store != nil {
 		vault = fb5.NewVaultService(fb5.VaultServiceConfig{
@@ -181,60 +137,21 @@ func main() {
 		c.Next()
 	}
 
-	// nginx forwards /api/* as-is (no prefix strip), so routes live under /api
-	api := serve.Group("/api")
-	{
-		api.GET("/healthz", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	serve.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	serve.GET("/auth", server.AuthH, func(ctx *gin.Context) { ctx.AbortWithStatus(200) })
+	serve.POST("/signup", server.AuthenticateH("signup"))
+	serve.POST("/login", server.AuthenticateH("login"))
+
+	if vault != nil {
+		// file -> send -> saveFile; view states read metadata flags
+		serve.POST("/upload", withUser, server.UploadH(vault))
+		serve.GET("/view", withUser, server.ViewH(vault, repo))
+	} else {
+		serve.GET("/view", func(c *gin.Context) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "s3 not configured"})
 		})
-		api.GET("/auth", server.AuthH)
-		api.POST("/signup", server.AuthenticateH("signup"))
-		api.POST("/login", server.AuthenticateH("login"))
-
-		if vault != nil {
-			// existing handlers from server/upload.go
-			api.POST("/upload", withUser, server.UploadH(vault))
-			api.GET("/view", server.NewViewHandler(vault))
-
-			api.POST("/finalize/:id", func(c *gin.Context) {
-				status, err := vault.Finalize(c.Request.Context(), c.Param("id"))
-				if err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-					return
-				}
-				c.JSON(http.StatusOK, gin.H{"status": status})
-			})
-
-			// list uploaded files (sample owner = demo)
-			api.GET("/files", func(c *gin.Context) {
-				type fileInfo struct {
-					FileID  string             `json:"fileId"`
-					Name    string             `json:"name"`
-					Status  fb5.SecurityStatus `json:"status"`
-					URL     string             `json:"url"`
-					Warning string             `json:"warning,omitempty"`
-				}
-				out := make([]fileInfo, 0)
-				for _, rec := range repo.List() {
-					view, err := vault.View(c.Request.Context(), rec.ID, fb5.ViewOptions{ViewerID: "demo"})
-					if err != nil && view.URL == "" {
-						continue
-					}
-					out = append(out, fileInfo{
-						FileID:  rec.ID,
-						Name:    rec.DisplayName,
-						Status:  rec.Status,
-						URL:     view.URL,
-						Warning: view.Warning,
-					})
-				}
-				c.JSON(http.StatusOK, out)
-			})
-		} else {
-			api.GET("/files", func(c *gin.Context) {
-				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "s3 not configured"})
-			})
-		}
 	}
 
 	srv := &http.Server{

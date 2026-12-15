@@ -19,7 +19,7 @@
 		password = $bindable(''),
 		onsubmit
 	}: Props = $props();
-	const sUrl = import.meta.env.VITE_API_URL ?? 'http://localhost:9008/api';
+	const sUrl = import.meta.env.VITE_API_URL;
 	const mode = query('mode', 'login');
 	let loading = $state(false);
 	function toggle() {

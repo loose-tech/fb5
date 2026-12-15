@@ -2,9 +2,6 @@ package fb5
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -33,10 +30,12 @@ const (
 
 type UploadRequest struct {
 	OwnerID      string
-	DisplayName  string // User-provided label (sanitized, stored in DB only)
+	DisplayName  string // original name, saved in metadata
 	DeclaredMIME string
 	SizeBytes    int64
-	IsPublic     bool // server setting: public files get unsigned CDN URLs
+	State        State    // public | protected | useronly
+	User         *string  // optional account binding, nullable in DB
+	Body         io.Reader // raw file bytes, server saves them to S3
 }
 
 type UploadTicket struct {
@@ -55,14 +54,17 @@ type ViewResult struct {
 	FileID      string            `json:"file_id"`
 	DisplayName string            `json:"display_name"`
 	Status      SecurityStatus    `json:"status"`
-	URL         string            `json:"url"`     // CDN URL (signed or public) or isolated quarantine download URL
-	Headers     map[string]string `json:"headers"` // Recommended response headers (CSP, Disposition, nosniff)
+	URL         string            `json:"url"`           // view link: CDN (signed inline or public) or isolated quarantine download URL
+	DownloadURL string            `json:"download_url"`  // download link: forces attachment with ORIGINAL name
+	Headers     map[string]string `json:"headers"`       // Recommended response headers (CSP, Disposition, nosniff)
 	Warning     string            `json:"warning,omitempty"`
 }
 
 type FileVault interface {
-	// Upload initiates an upload: validates quotas/size, creates DB record, and mints a quarantine presigned URL.
-	Upload(ctx context.Context, req UploadRequest) (UploadTicket, error)
+	// Upload saves bytes server-side: S3 put -> create metadata (pending) ->
+	// finalize update (clean/insecure). Returns the ViewResult with the
+	// signed (protected) or public CDN URL.
+	Upload(ctx context.Context, req UploadRequest) (ViewResult, error)
 
 	// Finalize verifies the uploaded object (magic bytes, size, re-encoding/AV scan) and promotes to CDN or flags StatusInsecure.
 	Finalize(ctx context.Context, fileID string) (SecurityStatus, error)
@@ -72,15 +74,48 @@ type FileVault interface {
 	View(ctx context.Context, fileID string, opts ViewOptions) (ViewResult, error)
 }
 
+// State is the access state stored in metadata — ViewH behaves off it:
+//
+//	public    -> no auth
+//	protected -> must be logged in
+//	useronly  -> bound to a user (.user), that user only
+type State string
+
+const (
+	StatePublic    State = "public"
+	StateProtected State = "protected"
+	StateUser      State = "useronly"
+)
+
+// Metadata is what's exposed about an uploaded file:
+//
+//	name         original name
+//	uploadedDate when it was uploaded
+//	ext          file extension
+//	url          the CDN result returned to view (signed for protected)
+//	blob         the name it's saved with in the bucket (uuid key)
+type Metadata struct {
+	Name         string    `json:"name"`
+	UploadedDate time.Time `json:"uploadedDate"`
+	Ext          string    `json:"ext"`
+	URL          string    `json:"url"`
+	Blob         string    `json:"blob"`
+	State        State     `json:"state"`
+	User         *string   `json:"user,omitempty"`
+}
+
 type FileRecord struct {
-	ID          string
-	OwnerID     string
-	DisplayName string
-	ObjectKey   string // Random UUID + safe extension (never user input)
-	MIMEType    string
-	Status      SecurityStatus
-	Reason      string
-	IsPublic    bool
+	ID           string
+	OwnerID      string
+	UserID       *string // optional bound account
+	DisplayName  string  // original name
+	ObjectKey    string  // Random UUID + safe extension (never user input) = Blob
+	Ext          string
+	MIMEType     string
+	Status       SecurityStatus
+	Reason       string
+	State        State
+	UploadedDate time.Time
 }
 
 type Repo interface {
@@ -90,6 +125,7 @@ type Repo interface {
 }
 
 type ObjectStore interface {
+	Put(ctx context.Context, bucket, key, contentType string, body io.Reader, size int64) error
 	PresignPut(ctx context.Context, bucket, key, contentType string, maxBytes int64, ttl time.Duration) (string, error)
 	PresignGet(ctx context.Context, bucket, key, downloadFilename string, ttl time.Duration) (string, error)
 	Open(ctx context.Context, bucket, key string) (io.ReadCloser, error)
@@ -119,21 +155,6 @@ func sanitizeDisplayName(name string) string {
 		return clean[:120]
 	}
 	return clean
-}
-
-func (s *VaultService) signCDNURL(objectKey string, ttl time.Duration) string {
-	cleanKey := "/" + strings.TrimLeft(objectKey, "/")
-	expires := time.Now().Add(ttl).Unix()
-
-	// Payload binds the exact object path + expiration timestamp
-	payload := fmt.Sprintf("%s:%d", cleanKey, expires)
-
-	mac := hmac.New(sha256.New, s.signingSecret)
-	mac.Write([]byte(payload))
-	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-
-	base := strings.TrimRight(s.cdnBaseURL, "/")
-	return fmt.Sprintf("%s%s?token=%s&expires=%d", base, cleanKey, sig, expires)
 }
 
 // Finalize inspects the quarantined file using magic bytes before promoting to CDN.
@@ -179,7 +200,7 @@ func (s *VaultService) View(ctx context.Context, fileID string, opts ViewOptions
 		return ViewResult{}, err
 	}
 
-	if !rec.IsPublic && rec.OwnerID != opts.ViewerID {
+	if rec.State != StatePublic && rec.OwnerID != opts.ViewerID {
 		return ViewResult{}, ErrAccessDenied
 	}
 
@@ -218,12 +239,21 @@ func (s *VaultService) View(ctx context.Context, fileID string, opts ViewOptions
 		}, nil
 
 	case StatusClean:
-		var cdnURL string
-		if rec.IsPublic {
+		var cdnURL, downloadURL string
+		if rec.State == StatePublic {
 			cdnURL = fmt.Sprintf("%s/%s", strings.TrimRight(s.cdnBaseURL, "/"), rec.ObjectKey)
+			downloadURL = cdnURL
 		} else {
-			// Signed CDN URL (e.g., Cloudflare Token Auth / BunnyCDN Token Auth)
-			cdnURL = s.signCDNURL(rec.ObjectKey, 15*time.Minute)
+			// view link: signed, inline (no disposition)
+			cdnURL, err = s.store.PresignGet(ctx, s.cleanBucket, rec.ObjectKey, "", 15*time.Minute)
+			if err != nil {
+				return ViewResult{}, err
+			}
+			// download link: signed with attachment + ORIGINAL name
+			downloadURL, err = s.store.PresignGet(ctx, s.cleanBucket, rec.ObjectKey, sanitizeDisplayName(rec.DisplayName), 15*time.Minute)
+			if err != nil {
+				return ViewResult{}, err
+			}
 		}
 
 		return ViewResult{
@@ -231,6 +261,7 @@ func (s *VaultService) View(ctx context.Context, fileID string, opts ViewOptions
 			DisplayName: rec.DisplayName,
 			Status:      StatusClean,
 			URL:         cdnURL,
+			DownloadURL: downloadURL,
 			Headers:     secureCDNHeaders(rec.MIMEType, sanitizeDisplayName(rec.DisplayName)),
 		}, nil
 

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# default for local dev; inside compose the container env wins
+# defaults for local dev; inside compose the container env wins
 export DB_URL="${DB_URL:-postgres://postgres:Password1@localhost:53809/benta?sslmode=disable}"
+export S3_ENDPOINT="${S3_ENDPOINT:-localhost:9002}"
+export S3_ACCESS_KEY="${S3_ACCESS_KEY:-minioadmin}"
+export S3_SECRET_KEY="${S3_SECRET_KEY:-minioadmin123}"
+export S3_QUARANTINE_BUCKET="${S3_QUARANTINE_BUCKET:-quarantine}"
+export S3_CLEAN_BUCKET="${S3_CLEAN_BUCKET:-clean-cdn}"
+export CDN_BASE_URL="${CDN_BASE_URL:-http://localhost:9002/clean-cdn}"
 
 usage() {
 	cat <<'EOF'
@@ -13,6 +19,7 @@ Commands:
   run                       Rebuild+rerun go ./main on .go file changes (ensures local db)
   db                        (re)create the bentadb container
   db connect | db -c        Open a psql shell on the dev database
+  s3                        (re)create the S3 container (bentas3, port 9002)
   test [pkgs...]            Run go tests (ensures local db)
   test -db [pkgs...]        Recreate the database, then run go tests
   compose [args...]         docker compose up -d (self-watching stack, default no args)
@@ -58,21 +65,45 @@ ensure_local_db() {
 	newdb
 }
 
+news3() {
+	echo "Restarting bentas3 container..."
+	docker rm -f bentas3 || true
+	docker run --name bentas3 \
+		-e MINIO_ROOT_USER=minioadmin \
+		-e MINIO_ROOT_PASSWORD=minioadmin123 \
+		--user 0 \
+		-v bentas3-data:/data \
+		-p 9002:9000 \
+		-p 9003:9001 \
+		-d bitnamilegacy/minio:2025.7.23-debian-12-r5 \
+		minio server /data --console-address :9001
+
+	echo "Waiting for $S3_ENDPOINT"
+	until docker exec bentas3 curl -sf http://localhost:9000/minio/health/live >/dev/null 2>&1; do
+		sleep 1
+	done
+}
+
+ensure_s3() {
+	if docker exec bentas3 curl -sf http://localhost:9000/minio/health/live >/dev/null 2>&1; then
+		return 0
+	fi
+	echo "bentas3 not running, creating..."
+	news3
+}
+
 cmd="${1:-}"
 shift || true
 
 case "$cmd" in
 	app)
-		# frontend needs backend + nginx (and CDN minio) -> ensure stack up
-		if have_docker; then
-			docker compose up -d
-		fi
 		cd app && pnpm dev --host 0.0.0.0
 		;;
 	run)
 		# -n: works without a tty (inside containers too)
 		if have_docker; then
 			ensure_local_db
+			ensure_s3
 		fi
 		find . -name "*.go" | entr -n -r go run "./main"
 		;;
@@ -84,15 +115,14 @@ case "$cmd" in
 			newdb
 		fi
 		;;
+	s3)
+		news3
+		;;
 	test)
 		if [[ "${1:-}" == "-db" ]]; then
 			shift
 			newdb
 			sleep 3
-		else
-			if have_docker; then
-				ensure_local_db
-			fi
 		fi
 		go test "${@:-./...}"
 		;;

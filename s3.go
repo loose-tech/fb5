@@ -1,12 +1,16 @@
 package fb5
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -52,6 +56,14 @@ func (m *MinioStore) SetBucketPolicy(ctx context.Context, bucket, policy string)
 	return nil
 }
 
+func (m *MinioStore) Put(ctx context.Context, bucket, key, contentType string, body io.Reader, size int64) error {
+	_, err := m.client.PutObject(ctx, bucket, key, body, size, minio.PutObjectOptions{ContentType: contentType})
+	if err != nil {
+		return fmt.Errorf("put %s/%s: %w", bucket, key, err)
+	}
+	return nil
+}
+
 func (m *MinioStore) PresignPut(ctx context.Context, bucket, key, contentType string, maxBytes int64, ttl time.Duration) (string, error) {
 	// PresignedPutObject does not bind headers; the handler enforces size/MIME on its side.
 	u, err := m.client.PresignedPutObject(ctx, bucket, key, ttl)
@@ -61,10 +73,13 @@ func (m *MinioStore) PresignPut(ctx context.Context, bucket, key, contentType st
 	return u.String(), nil
 }
 
+// In MinioStore.PresignGet (or add a disposition parameter / helper):
 func (m *MinioStore) PresignGet(ctx context.Context, bucket, key, downloadFilename string, ttl time.Duration) (string, error) {
 	reqParams := make(url.Values)
 	if downloadFilename != "" {
 		reqParams.Set("response-content-disposition", fmt.Sprintf(`attachment; filename="%s"`, downloadFilename))
+	} else {
+		reqParams.Set("response-content-disposition", "inline")
 	}
 	u, err := m.client.PresignedGetObject(ctx, bucket, key, ttl, reqParams)
 	if err != nil {
@@ -126,49 +141,110 @@ func NewVaultService(cfg VaultServiceConfig) *VaultService {
 	}
 }
 
-// Upload validates the request, creates a pending FileRecord, and mints a
-// short-lived presigned PUT to the quarantine bucket.
-func (s *VaultService) Upload(ctx context.Context, req UploadRequest) (UploadTicket, error) {
-	if req.OwnerID == "" || req.DeclaredMIME == "" || req.SizeBytes <= 0 {
-		return UploadTicket{}, ErrInvalidPayload
+// Upload is the whole saveFile flow:
+//
+//	sniff -> S3 put (quarantine) -> create metadata (pending) ->
+//	finalize update (clean -> CDN / insecure -> quarantine)
+//
+// Metadata rows stuck in StatusPending + orphaned quarantine objects are
+// what routine cleanup looks for.
+func (s *VaultService) Upload(ctx context.Context, req UploadRequest) (ViewResult, error) {
+	if req.Body == nil || req.OwnerID == "" || req.DeclaredMIME == "" || req.SizeBytes <= 0 {
+		return ViewResult{}, ErrInvalidPayload
 	}
 	if s.maxSizeBytes > 0 && req.SizeBytes > s.maxSizeBytes {
-		return UploadTicket{}, fmt.Errorf("%w: %d bytes exceeds max %d", ErrInvalidPayload, req.SizeBytes, s.maxSizeBytes)
+		return ViewResult{}, fmt.Errorf("%w: %d bytes exceeds max %d", ErrInvalidPayload, req.SizeBytes, s.maxSizeBytes)
 	}
 	if !isAllowedMIME(req.DeclaredMIME) {
-		return UploadTicket{}, fmt.Errorf("%w: mime type %q not allowed", ErrInvalidPayload, req.DeclaredMIME)
+		return ViewResult{}, fmt.Errorf("%w: mime type %q not allowed", ErrInvalidPayload, req.DeclaredMIME)
+	}
+
+	if req.State == "" {
+		req.State = StateProtected
 	}
 
 	fileID := randHex(16)
-	objectKey := randHex(16) + extForMIME(req.DeclaredMIME)
+	ext := fileExt(req.DisplayName, req.DeclaredMIME)
+	objectKey := randHex(16) + ext // Blob: the name it's saved with
+	display := strings.TrimSpace(req.DisplayName)
+	if display == "" {
+		display = "untitled"
+	}
 
+	// 1. sniff magic bytes before saving
+	header := make([]byte, 512)
+	n, _ := io.ReadFull(req.Body, header)
+	if n == 0 {
+		return ViewResult{}, ErrInvalidPayload
+	}
+	detected := http.DetectContentType(header[:n])
+
+	// 2. save to S3 first (quarantine)
+	full := io.MultiReader(bytes.NewReader(header[:n]), req.Body)
+	if err := s.store.Put(ctx, s.quarantineBucket, objectKey, req.DeclaredMIME, full, req.SizeBytes); err != nil {
+		return ViewResult{}, err
+	}
+	if t, ok := s.repo.(interface {
+		TrackObject(ctx context.Context, bucket, key string, size int64) error
+	}); ok {
+		_ = t.TrackObject(ctx, s.quarantineBucket, objectKey, req.SizeBytes)
+	}
+
+	// 3. create metadata — temporary finality
 	rec := FileRecord{
 		ID:          fileID,
 		OwnerID:     req.OwnerID,
-		DisplayName: sanitizeDisplayName(req.DisplayName),
+		UserID:      req.User,
+		DisplayName: display,
 		ObjectKey:   objectKey,
+		Ext:         ext,
 		MIMEType:    req.DeclaredMIME,
 		Status:      StatusPending,
-		IsPublic:    req.IsPublic,
+		State:       req.State,
 	}
 	if err := s.repo.Create(ctx, rec); err != nil {
-		return UploadTicket{}, fmt.Errorf("create file record: %w", err)
+		_ = s.store.Delete(ctx, s.quarantineBucket, objectKey)
+		return ViewResult{}, fmt.Errorf("create file record: %w", err)
 	}
 
-	putURL, err := s.store.PresignPut(ctx, s.quarantineBucket, objectKey, req.DeclaredMIME, req.SizeBytes, 10*time.Minute)
-	if err != nil {
-		return UploadTicket{}, err
+	// 4. finalize update
+	if !isAllowedMIME(detected) {
+		reason := fmt.Sprintf("blocked unsafe content type: %s", detected)
+		_ = s.repo.UpdateStatus(ctx, fileID, StatusInsecure, reason)
+		url, err := s.store.PresignGet(ctx, s.quarantineBucket, objectKey, sanitizeDisplayName(display), 2*time.Minute)
+		if err != nil {
+			return ViewResult{}, err
+		}
+		return ViewResult{
+			FileID:      fileID,
+			DisplayName: display,
+			Status:      StatusInsecure,
+			URL:         url,
+			Warning:     "UNVERIFIED/INSECURE FILE: Forced attachment download only. Do not execute.",
+			Headers: map[string]string{
+				"Content-Disposition":     fmt.Sprintf(`attachment; filename="%s"`, sanitizeDisplayName(display)),
+				"X-Content-Type-Options":  "nosniff",
+				"Content-Security-Policy": "default-src 'none'; sandbox",
+				"Cache-Control":           "no-store",
+			},
+		}, nil
 	}
 
-	return UploadTicket{
-		FileID:    fileID,
-		UploadURL: putURL,
-		RequiredHeaders: map[string]string{
-			"Content-Type":   req.DeclaredMIME,
-			"Content-Length": fmt.Sprintf("%d", req.SizeBytes),
-		},
-		ExpiresAt: time.Now().Add(10 * time.Minute),
-	}, nil
+	if err := s.store.Copy(ctx, s.quarantineBucket, objectKey, s.cleanBucket, objectKey); err != nil {
+		return ViewResult{}, err
+	}
+	_ = s.store.Delete(ctx, s.quarantineBucket, objectKey)
+	_ = s.repo.UpdateStatus(ctx, fileID, StatusClean, "")
+
+	return s.View(ctx, fileID, ViewOptions{ViewerID: req.OwnerID})
+}
+
+// fileExt prefers the original name's extension, falls back to the mime.
+func fileExt(name, mime string) string {
+	if e := strings.ToLower(filepath.Ext(name)); e != "" && len(e) <= 10 {
+		return e
+	}
+	return extForMIME(mime)
 }
 
 func extForMIME(mime string) string {
