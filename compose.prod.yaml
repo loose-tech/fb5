@@ -35,6 +35,20 @@ services:
       S3_CLEAN_BUCKET: clean-cdn
       CDN_BASE_URL: ${CDN_BASE_URL:-http://localhost:9008/cdn}
       CDN_SIGNING_SECRET: ${CDN_SIGNING_SECRET}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+      REDIS_ADDR: redis:6379
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8081/auth/callback}
+      APP_URL: ${APP_URL:-http://localhost:9008}
+      AUTH_COOKIE_SAMESITE: ${AUTH_COOKIE_SAMESITE:-lax}
+      SEED_TEST_ACCOUNT: ${SEED_TEST_ACCOUNT:-false}
+      ADMIN_PUBKEY: ${ADMIN_PUBKEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
     depends_on:
       postgres:
         condition: service_healthy

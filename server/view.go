@@ -19,7 +19,7 @@ type FileLister interface {
 // ViewH reads metadata flags via state:
 //
 //	?state=public    -> not protected, not user-bound (no auth)
-//	?state=protected -> everything protected (must be logged in, fb5.Logged)
+//	?state=protected -> everything protected (must be logged in; middleware sets logged_in)
 //	?state=useronly  -> files bound to the authenticated user (ctx user_id)
 //	?id=<fileId>     -> single file ViewResult (signed/protected or CDN/public)
 //
@@ -46,7 +46,7 @@ func ViewH(vault fb5.FileVault, repo FileLister) gin.HandlerFunc {
 			recs, err = repo.ListPublic(ctx.Request.Context())
 
 		case "protected":
-			if !fb5.Logged {
+			if !ctx.GetBool("logged_in") {
 				ctx.JSON(http.StatusForbidden, gin.H{"error": "login required for protected files"})
 				return
 			}

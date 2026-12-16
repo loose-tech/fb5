@@ -9,6 +9,15 @@ export S3_SECRET_KEY="${S3_SECRET_KEY:-minioadmin123}"
 export S3_QUARANTINE_BUCKET="${S3_QUARANTINE_BUCKET:-quarantine}"
 export S3_CLEAN_BUCKET="${S3_CLEAN_BUCKET:-clean-cdn}"
 export CDN_BASE_URL="${CDN_BASE_URL:-http://localhost:9002/clean-cdn}"
+export REDIS_ADDR="${REDIS_ADDR:-localhost:6379}"
+export AUTH_JWT_SECRET="${AUTH_JWT_SECRET:-dev-jwt-secret}"
+export GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-1048446394359-cnmsml9dg13btmkttihknro8q5it4c27.apps.googleusercontent.com}"
+export GOOGLE_CLIENT_SECRET="${GOOGLE_CLIENT_SECRET:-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}"
+export GOOGLE_REDIRECT_URI="${GOOGLE_REDIRECT_URI:-http://localhost:5000/auth/callback}"
+export APP_URL="${APP_URL:-http://localhost:5173}"
+export AUTH_COOKIE_SAMESITE="${AUTH_COOKIE_SAMESITE:-none}"
+export SEED_TEST_ACCOUNT="${SEED_TEST_ACCOUNT:-true}"
+export ADMIN_PUBKEY="${ADMIN_PUBKEY:-}"
 
 usage() {
 	cat <<'EOF'

@@ -9,7 +9,47 @@ import (
 // All table definitions live here. Every statement is IF NOT EXISTS.
 var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS accounts (
-		id UUID PRIMARY KEY
+		id UUID PRIMARY KEY,
+		ref TEXT NOT NULL UNIQUE,
+		iby UUID ,
+		bday TIMESTAMPTZ,
+		pts NUMERIC(12,4) NOT NULL DEFAULT 0,
+		tkts BIGINT NOT NULL DEFAULT 0,
+		crt TIMESTAMPTZ NOT NULL DEFAULT now(),
+		up TIMESTAMPTZ
+	)`,
+	// local auth: one identity row per user; id doubles as accounts.id binding.
+	// hash = argon2id phc (core), sub = google subject, magic = shop email-only
+	`CREATE TABLE IF NOT EXISTS auth (
+		id UUID PRIMARY KEY,
+		email TEXT NOT NULL UNIQUE,
+		sub TEXT UNIQUE,
+		hash TEXT NOT NULL DEFAULT '',
+		magic BOOL NOT NULL DEFAULT false,
+		vfy BOOL NOT NULL DEFAULT false,
+		crt TIMESTAMPTZ NOT NULL DEFAULT now(),
+		up TIMESTAMPTZ
+	)`,
+	// refresh tokens: id = sha256 hex of the raw token, never stored raw
+	`CREATE TABLE IF NOT EXISTS sessions (
+		id TEXT PRIMARY KEY,
+		userid UUID NOT NULL REFERENCES auth(id),
+		expires TIMESTAMPTZ NOT NULL,
+		crt TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+	// admin ed25519 public keys (ssh handshake)
+	`CREATE TABLE IF NOT EXISTS keys (
+		userid UUID PRIMARY KEY REFERENCES auth(id),
+		pub TEXT NOT NULL,
+		crt TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+	// one row per sign-in; raw = sanitized original request data (no passwords)
+	`CREATE TABLE IF NOT EXISTS logins (
+		id UUID PRIMARY KEY,
+		userid UUID NOT NULL REFERENCES auth(id),
+		provider TEXT NOT NULL,
+		raw JSONB NOT NULL DEFAULT '{}',
+		crt TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	// upload metadata — name/ext/uploaded date live here; blob = object_key
 	`CREATE TABLE IF NOT EXISTS files (
@@ -33,13 +73,6 @@ var migrations = []string{
 		object_key TEXT NOT NULL,
 		size_bytes BIGINT NOT NULL,
 		status TEXT NOT NULL DEFAULT 'pending',
-		crt TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE TABLE IF NOT EXISTS accounts (
-		id UUID PRIMARY KEY,
-		points NUMERIC NOT NULL DEFAULT 0,
-		orders BIGINT NOT NULL DEFAULT 0,
-		tickets BIGINT NOT NULL DEFAULT 0,
 		crt TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	`CREATE TABLE IF NOT EXISTS products (

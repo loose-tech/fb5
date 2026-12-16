@@ -23,7 +23,7 @@ services:
     ports:
       - "5173:5173"
     environment:
-      VITE_API_URL: ${VITE_API_URL:-http://localhost:5000/api}
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:5000}
     volumes:
       # vite watches these; node_modules stays in the image
       - ./app/src:/app/app/src
@@ -48,6 +48,20 @@ services:
       S3_CLEAN_BUCKET: clean-cdn
       CDN_BASE_URL: http://localhost:9008/cdn
       CDN_SIGNING_SECRET: dev-secret-change-in-prod
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-jwt-secret}
+      REDIS_ADDR: redis:6379
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8081/auth/callback}
+      APP_URL: ${APP_URL:-http://localhost:9008}
+      AUTH_COOKIE_SAMESITE: ${AUTH_COOKIE_SAMESITE:-lax}
+      SEED_TEST_ACCOUNT: ${SEED_TEST_ACCOUNT:-true}
+      ADMIN_PUBKEY: ${ADMIN_PUBKEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
     volumes:
       # entr inside the container watches the whole module -> any .go change
       # rebuilds + restarts

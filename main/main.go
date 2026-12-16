@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -92,6 +94,32 @@ func cors() gin.HandlerFunc {
 	}
 }
 
+func loadAdminPubKey() string {
+	if v := strings.TrimSpace(os.Getenv("ADMIN_PUBKEY")); v != "" {
+		return v
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		log.Fatalf("admin pubkey: missing ADMIN_PUBKEY and failed to resolve home dir: %v", err)
+	}
+
+	pubPath := filepath.Join("./", ".ssh", "ssh.pub")
+	b, err := os.ReadFile(pubPath)
+	if err != nil {
+		log.Fatalf("admin pubkey: missing ADMIN_PUBKEY and failed to read %s: %v", pubPath, err)
+	}
+
+	pub := strings.TrimSpace(string(b))
+	if pub == "" {
+		log.Fatalf("admin pubkey: %s is empty", pubPath)
+	}
+	return pub
+}
+
+func init() {
+	fb5.SetAdminPubKey(loadAdminPubKey())
+}
 func main() {
 	store := initStorage()
 
@@ -131,29 +159,72 @@ func main() {
 		})
 	}
 
-	// sample auth middleware — swap for real session middleware later
-	withUser := func(c *gin.Context) {
-		c.Set("user_id", "demo")
-		c.Next()
+	// own auth: core (password+google) / shop (magic) / admin (ed25519)
+	authSvc := fb5.NewAuth(
+		db,
+		envOr("AUTH_JWT_SECRET", "dev-jwt-secret"),
+		envOr("AUTH_COOKIE_SAMESITE", "none") == "lax",
+		os.Getenv("APP_ENV") == "production",
+		os.Getenv("GOOGLE_CLIENT_ID"),
+		os.Getenv("GOOGLE_CLIENT_SECRET"),
+		envOr("GOOGLE_REDIRECT_URI", "http://localhost:5000/auth/callback"),
+		envOr("APP_URL", "http://localhost:5173"),
+		envOr("REDIS_ADDR", "localhost:6379"),
+		fb5.NewSender(),
+	)
+
+	// dev seed: test@mail.com / Pass1234 + ADMIN_PUBKEY admin (idempotent)
+	if os.Getenv("ENV") != "PRODUCTION" {
+		seedCtx, seedCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := fb5.Seed(seedCtx, db); err != nil {
+			log.Printf("seed: %v", err)
+		}
+		seedCancel()
 	}
 
 	serve.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
-	serve.GET("/auth", server.AuthH, func(ctx *gin.Context) { ctx.AbortWithStatus(200) })
-	serve.POST("/signup", server.AuthenticateH("signup"))
-	serve.POST("/login", server.AuthenticateH("login"))
+
+	ah := server.NewAuthHandlers(authSvc, envOr("APP_URL", "http://localhost:5173"))
+	serve.POST("/signup", ah.Signup)
+	serve.POST("/login", ah.Login)
+	serve.POST("/refresh", ah.Refresh)
+	serve.POST("/logout", ah.Logout)
+	serve.GET("/me", authSvc.Req(), ah.Me)
+	serve.POST("/forgot", ah.Forgot)
+	serve.POST("/reset", ah.Reset)
+	serve.GET("/reset/confirm", ah.ResetConfirm)
+	serve.GET("/verify/confirm", ah.VerifyConfirm)
+	serve.GET("/shop/confirm", ah.ShopConfirm)
+	serve.POST("/verify/send", ah.VerifySend)
+	serve.POST("/verify", ah.Verify)
+	serve.POST("/pass", authSvc.Req(), ah.Pass)
+	serve.POST("/pass/add", authSvc.Req(), ah.PassAdd)
+	serve.GET("/auth/google", ah.GoogleStart)
+	serve.GET("/auth/callback", ah.GoogleCallback)
+	serve.POST("/shop", ah.ShopLogin)
+	serve.POST("/shop/verify", ah.ShopVerify)
 
 	if vault != nil {
 		// file -> send -> saveFile; view states read metadata flags
-		serve.POST("/upload", withUser, server.UploadH(vault))
-		serve.GET("/view", withUser, server.ViewH(vault, repo))
+		serve.POST("/upload", authSvc.Req(), server.UploadH(vault))
+		serve.GET("/view", authSvc.Req(), server.ViewH(vault, repo))
 	} else {
 		serve.GET("/view", func(c *gin.Context) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "s3 not configured"})
 		})
 	}
 
+	group := serve.Group("/account")
+	group.POST("/invite", server.InvitedH)
+	group.POST("/update", server.UpdateAccountH)
+	group.POST("/purchase", server.PurchaseTicketsH)
+
+	// admin group
+	group = serve.Group("/admin")
+
+	group.POST("/sign", server.AdminSign)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%s", port),
 		Handler:           serve,
