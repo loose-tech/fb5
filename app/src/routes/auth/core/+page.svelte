@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Core } from '#cmp';
+	import Core from '#lib/cmp/core.svelte';
 </script>
 
 <div class="flex min-h-screen w-full flex-col items-center justify-center gap-4 bg-zinc-950 p-4">

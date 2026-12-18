@@ -25,5 +25,7 @@
 			upload
 		</a>
 	</div>
-	<p class="text-xs text-zinc-600">auth flows: <a href="/auth/dev" class="text-blue-400 hover:underline">dev tester</a></p>
+	<p class="text-xs text-zinc-600">
+		auth flows: <a href="/auth/dev" class="text-blue-400 hover:underline">dev tester</a>
+	</p>
 </div>

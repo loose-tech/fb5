@@ -48,6 +48,17 @@ func AdminSign(ctx context.Context, nonce, sigB64 string) error {
 	if !ed25519.Verify(PUBKEY, []byte(nonce), sig) {
 		return ErrBadSig
 	}
+	key := "admin:sig:" + sigB64
+	exists, err := rdb.Exists(ctx, key).Result()
+	if err != nil {
+		return err
+	}
+	if exists > 0 {
+		return ErrUsedSig
+	}
+	if err := rdb.Set(ctx, key, "1", time.Minute*10).Err(); err != nil {
+		return err
+	}
 
 	return nil
 }

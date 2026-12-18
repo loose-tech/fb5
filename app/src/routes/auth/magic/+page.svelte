@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Magic } from '#cmp';
+	import Magic from '#lib/cmp/magic.svelte';
 </script>
 
 <div class="flex min-h-screen w-full flex-col items-center justify-center gap-4 bg-zinc-950 p-4">

@@ -28,7 +28,7 @@ func seedUser(ctx context.Context, db *sql.DB, email, pass string) error {
 		return err
 	}
 
-	hash, err := hashPassword(pass, defaultParams)
+	hash, err := HashPassword(pass, defaultParams)
 	if err != nil {
 		return err
 	}

@@ -102,13 +102,14 @@ ensure_s3() {
 }
 
 cmd="${1:-}"
-shift || true
 
 case "$cmd" in
 	app)
+		shift 
 		cd app && pnpm dev --host 0.0.0.0
 		;;
 	run)
+		shift 
 		# -n: works without a tty (inside containers too)
 		if have_docker; then
 			ensure_local_db
@@ -117,6 +118,7 @@ case "$cmd" in
 		find . -name "*.go" | entr -n -r go run "./main"
 		;;
 	db)
+		shift 
 		if [[ "${1:-}" == "connect" || "${1:-}" == "-c" ]]; then
 			psql "$DB_URL"
 		else
@@ -125,9 +127,11 @@ case "$cmd" in
 		fi
 		;;
 	s3)
+		shift 
 		news3
 		;;
 	test)
+		shift 
 		if [[ "${1:-}" == "-db" ]]; then
 			shift
 			newdb
@@ -136,9 +140,11 @@ case "$cmd" in
 		go test "${@:-./...}"
 		;;
 	compose)
+		shift 
 		docker compose up -d "$@"
 		;;
 	prod)
+		shift 
 		if [[ ! -f .env ]]; then
 			cp .env.example .env
 			echo ".env created from .env.example — edit it, then rerun ./dev prod"
@@ -151,11 +157,14 @@ case "$cmd" in
 		fi
 		;;
 	""|-h|--help|help)
+		shift 
 		usage
 		;;
+	kill)
+		shift 
+		lsof -t -i $1 | xargs -r kill -9
+		;;
 	*)
-		echo "unknown command: $cmd" >&2
-		usage
-		exit 1
+		exec  "$@"
 		;;
 esac

@@ -1,7 +1,11 @@
 <script lang="ts">
+	import { post, sUrl } from '#lib/api.ts';
 	import { auth } from '#lib/global.ts';
 
-	const sUrl = import.meta.env.VITE_API_URL;
+	interface AuthData {
+		link?: string;
+	}
+
 	let mode = $state<'login' | 'signup'>('login');
 	let view = $state<'form' | 'forgot'>('form');
 	let email = $state('');
@@ -13,28 +17,19 @@
 
 	const inp =
 		'w-full rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-500';
-	const btn =
-		'w-full rounded-lg bg-zinc-100 py-2 text-sm font-medium text-zinc-900 hover:bg-white';
-	const ghost =
-		'w-full rounded-lg border border-zinc-700 py-2 text-center text-sm text-zinc-200 hover:bg-zinc-800';
-
-	async function post(path: string, body: Record<string, string>) {
-		const res = await fetch(`${sUrl}${path}`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			credentials: 'include',
-			body: JSON.stringify(body)
-		});
-		return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
-	}
+	const btn = 'w-full rounded-lg bg-zinc-100 py-2 text-sm font-medium text-zinc-900 hover:bg-white';
+	const ghost = 'w-full rounded-lg border border-zinc-700 py-2 text-center text-sm text-zinc-200 ';
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
 		if (!email || !pass) return;
 		err = '';
-		const res = await post(`/${mode}`, { email, password: pass });
-		if (!res.ok) {
-			err = res.data?.error ?? `failed (${res.status})`;
+		const res = await post<AuthData, { email: string; password: string }>(`/${mode}`, {
+			email,
+			password: pass
+		});
+		if (!res.success) {
+			err = res.error ?? `failed (${res.status})`;
 			return;
 		}
 		pass = '';
@@ -44,12 +39,12 @@
 	async function sendForgot() {
 		if (!email) return;
 		err = info = '';
-		const res = await post('/forgot', { email });
-		if (!res.ok) {
-			err = res.data?.error ?? `failed (${res.status})`;
+		const res = await post<AuthData, { email: string }>('/forgot', { email });
+		if (!res.success) {
+			err = res.error ?? `failed (${res.status})`;
 			return;
 		}
-		info = res.data?.message ?? 'link sent';
+		info = res.message ?? 'link sent';
 		if (res.data?.link) link = res.data.link;
 		fstep = 'sent';
 	}
@@ -73,7 +68,11 @@
 			{/if}
 		</div>
 		<div class="mt-4 flex items-center justify-between text-xs text-zinc-400">
-			<button type="button" onclick={() => (mode = mode === 'login' ? 'signup' : 'login')} class="hover:text-zinc-200">
+			<button
+				type="button"
+				onclick={() => (mode = mode === 'login' ? 'signup' : 'login')}
+				class="hover:text-zinc-200"
+			>
 				{mode === 'login' ? 'No account? Sign up' : 'Have an account? Log in'}
 			</button>
 			<button type="button" onclick={() => (view = 'forgot')} class="text-blue-400 hover:underline">
@@ -109,7 +108,9 @@
 				link = '';
 				info = err = '';
 			}}
-			class="text-center text-xs text-zinc-500 hover:text-zinc-300">back to login</button
+			class="text-center text-xs text-zinc-500 hover:text-zinc-300"
 		>
+			back to login
+		</button>
 	</div>
 {/if}

@@ -1,5 +1,10 @@
 const OPENSSH_MAGIC = 'openssh-key-v1\0';
 
+export const STORAGE_KEY = 'fb5_dev_admin_privkey';
+interface AdminReq {
+	sig: string
+	nonce: string
+}
 const ED25519_PKCS8_PREFIX = new Uint8Array([
 	0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
 ]);
@@ -139,9 +144,23 @@ export function seedToPkcs8(seed32: Uint8Array): Uint8Array {
 export async function signNonce(keyInput: string, nonce: string): Promise<string> {
 	const seed = extractEd25519Seed(keyInput);
 	const pkcs8 = seedToPkcs8(seed);
-	const cryptoKey = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, false, [
+	const cryptoKey = await crypto.subtle.importKey('pkcs8', pkcs8 as any, { name: 'Ed25519' }, false, [
 		'sign'
 	]);
 	const sig = await crypto.subtle.sign('Ed25519', cryptoKey, new TextEncoder().encode(nonce));
 	return encodeB64(new Uint8Array(sig));
+}
+
+
+export interface AdminSig {
+	nonce: string
+	sig: string
+}
+export function resolveAdmin(): Promise<AdminSig> {
+	const key = localStorage.getItem(STORAGE_KEY)?.trim() ?? ""
+	if (!key) {
+		return Promise.reject(new Error('paste your key first'));
+	}
+	const nonce = crypto.randomUUID();
+	return signNonce(key, nonce).then((sig) => ({ nonce, sig }));
 }

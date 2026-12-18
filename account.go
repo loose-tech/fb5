@@ -2,6 +2,7 @@ package fb5
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -71,12 +72,12 @@ func (a *Account) I(db DB, ctx context.Context) error {
 }
 
 // DeleteAccount permanently removes an identity and its active sessions by user ID.
-func (a *Auth) DeleteAccount(ctx context.Context, userid string) error {
+func DeleteAccount(db *sql.DB, ctx context.Context, userid string) error {
 	if userid == "" {
-		return ErrNoUser
+		return sql.ErrNoRows
 	}
 
-	tx, err := a.db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -96,7 +97,7 @@ func (a *Auth) DeleteAccount(ctx context.Context, userid string) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoUser
+		return sql.ErrNoRows
 	}
 
 	return tx.Commit()

@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +16,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/loose-tech/fb5"
 	"github.com/loose-tech/fb5/server"
+	"github.com/redis/go-redis/v9"
 )
+
+var db *sql.DB
+var rdb *redis.Client
 
 // initStorage ensures the S3 buckets exist and the clean bucket is
 // anonymously readable (= CDN). Runs on boot so compose works with no
@@ -37,8 +44,8 @@ func initStorage() *fb5.MinioStore {
 		return nil
 	}
 
-	quarantine := envOr("S3_QUARANTINE_BUCKET", "quarantine")
-	clean := envOr("S3_CLEAN_BUCKET", "clean-cdn")
+	quarantine := fb5.EnvOr("S3_QUARANTINE_BUCKET", "quarantine")
+	clean := fb5.EnvOr("S3_CLEAN_BUCKET", "clean-cdn")
 
 	for _, b := range []string{quarantine, clean} {
 		if err := store.EnsureBucket(ctx, b); err != nil {
@@ -65,13 +72,6 @@ func initStorage() *fb5.MinioStore {
 
 	log.Printf("s3: buckets ready (%s private, %s public CDN)", quarantine, clean)
 	return store
-}
-
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 // cors allows cross-origin calls from the vite dev server (5173) and the
@@ -118,6 +118,10 @@ func loadAdminPubKey() string {
 }
 
 func init() {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		AddSource: true,
+	}))
+	slog.SetDefault(logger)
 	fb5.SetAdminPubKey(loadAdminPubKey())
 }
 func main() {
@@ -132,11 +136,20 @@ func main() {
 	serve.Use(gin.Logger(), gin.Recovery(), cors())
 
 	// postgres from compose — metadata + migrations live here
-	db, err := fb5.OpenDB()
+	var err error
+	db, err = fb5.OpenDB()
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
+	server.SetDB(db)
+	fb5.SetDB(db)
+	rdb, err = fb5.OpenRedis()
+	if err != nil {
+		log.Fatalf("rdb: %v", err)
+	}
+	fb5.SetRDB(rdb)
 	defer db.Close()
+	defer rdb.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := fb5.RunMigrations(ctx, db); err != nil {
@@ -151,27 +164,27 @@ func main() {
 		vault = fb5.NewVaultService(fb5.VaultServiceConfig{
 			Repo:             repo,
 			Store:            store,
-			QuarantineBucket: envOr("S3_QUARANTINE_BUCKET", "quarantine"),
-			CleanBucket:      envOr("S3_CLEAN_BUCKET", "clean-cdn"),
-			CDNBaseURL:       envOr("CDN_BASE_URL", "http://localhost:9008/cdn"),
-			SigningSecret:    []byte(envOr("CDN_SIGNING_SECRET", "dev-secret-change-in-prod")),
+			QuarantineBucket: fb5.EnvOr("S3_QUARANTINE_BUCKET", "quarantine"),
+			CleanBucket:      fb5.EnvOr("S3_CLEAN_BUCKET", "clean-cdn"),
+			CDNBaseURL:       fb5.EnvOr("CDN_BASE_URL", "http://localhost:9008/cdn"),
+			SigningSecret:    []byte(fb5.EnvOr("CDN_SIGNING_SECRET", "dev-secret-change-in-prod")),
 			MaxSizeBytes:     20 << 20,
 		})
 	}
 
 	// own auth: core (password+google) / shop (magic) / admin (ed25519)
-	authSvc := fb5.NewAuth(
-		db,
-		envOr("AUTH_JWT_SECRET", "dev-jwt-secret"),
-		envOr("AUTH_COOKIE_SAMESITE", "none") == "lax",
-		os.Getenv("APP_ENV") == "production",
-		os.Getenv("GOOGLE_CLIENT_ID"),
-		os.Getenv("GOOGLE_CLIENT_SECRET"),
-		envOr("GOOGLE_REDIRECT_URI", "http://localhost:5000/auth/callback"),
-		envOr("APP_URL", "http://localhost:5173"),
-		envOr("REDIS_ADDR", "localhost:6379"),
-		fb5.NewSender(),
-	)
+	// authSvc := fb5.NewAuth(
+	// 	db,
+	// 	fb5.EnvOr("AUTH_JWT_SECRET", "dev-jwt-secret"),
+	// 	true,
+	// 	os.Getenv("APP_ENV") == "production",
+	// 	os.Getenv("GOOGLE_CLIENT_ID"),
+	// 	os.Getenv("GOOGLE_CLIENT_SECRET"),
+	// 	"",
+	// 	fb5.EnvOr("APP_URL", "http://localhost:5173"),
+	// 	fb5.EnvOr("REDIS_ADDR", "localhost:6379"),
+	// 	fb5.NewSender(),
+	// )
 
 	// dev seed: test@mail.com / Pass1234 + ADMIN_PUBKEY admin (idempotent)
 	if os.Getenv("ENV") != "PRODUCTION" {
@@ -186,30 +199,26 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	ah := server.NewAuthHandlers(authSvc, envOr("APP_URL", "http://localhost:5173"))
-	serve.POST("/signup", ah.Signup)
-	serve.POST("/login", ah.Login)
-	serve.POST("/refresh", ah.Refresh)
-	serve.POST("/logout", ah.Logout)
-	serve.GET("/me", authSvc.Req(), ah.Me)
-	serve.POST("/forgot", ah.Forgot)
-	serve.POST("/reset", ah.Reset)
-	serve.GET("/reset/confirm", ah.ResetConfirm)
-	serve.GET("/verify/confirm", ah.VerifyConfirm)
-	serve.GET("/shop/confirm", ah.ShopConfirm)
-	serve.POST("/verify/send", ah.VerifySend)
-	serve.POST("/verify", ah.Verify)
-	serve.POST("/pass", authSvc.Req(), ah.Pass)
-	serve.POST("/pass/add", authSvc.Req(), ah.PassAdd)
-	serve.GET("/auth/google", ah.GoogleStart)
-	serve.GET("/auth/callback", ah.GoogleCallback)
-	serve.POST("/shop", ah.ShopLogin)
-	serve.POST("/shop/verify", ah.ShopVerify)
+	// ah := server.NewAuthHandlers(authSvc, fb5.EnvOr("APP_URL", "http://localhost:5173"))
+	serve.POST("/signup", server.SignupH)
+	serve.POST("/login", server.LoginH)
+	serve.POST("/refresh", server.Refresh)
+	serve.POST("/logout", server.AuthH, server.LogoutH)
+	serve.GET("/me", server.AuthH, MeH)
+	// serve.GET("/reset/confirm", server.ResetConfirm)
+	// serve.GET("/verify/confirm", server.VerifyConfirm)
+	serve.GET("/shop/confirm", server.ShopConfirm)
+	serve.POST("/verify/send", server.VerifySend)
+	serve.POST("/verify", server.VerifyH)
+	serve.GET("/auth/google", server.GoogleStart)
+	serve.GET("/auth/callback", server.GoogleCallback)
+	serve.POST("/shop", server.ShopLogin)
+	serve.POST("/shop/verify", server.ShopVerify)
 
 	if vault != nil {
 		// file -> send -> saveFile; view states read metadata flags
-		serve.POST("/upload", authSvc.Req(), server.UploadH(vault))
-		serve.GET("/view", authSvc.Req(), server.ViewH(vault, repo))
+		serve.POST("/upload", server.AuthH, server.UploadH(vault))
+		serve.GET("/view", server.AuthH, server.ViewH(vault, repo))
 	} else {
 		serve.GET("/view", func(c *gin.Context) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "s3 not configured"})
@@ -223,8 +232,17 @@ func main() {
 
 	// admin group
 	group = serve.Group("/admin")
+	group.POST("/sign", server.AdminSignH, func(ctx *gin.Context) {
+		server.S().With(gin.H{"verified": true}).Send(ctx, 200)
+		return
+	})
 
-	group.POST("/sign", server.AdminSign)
+	group.GET("/sign", server.AdminSignH, func(ctx *gin.Context) {
+		server.S().With(gin.H{"verified": true}).Send(ctx, 200)
+		return
+	})
+
+	server.SetupAdmin(serve)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%s", port),
 		Handler:           serve,
@@ -236,4 +254,20 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server: %v", err)
 	}
+}
+
+func MeH(ctx *gin.Context) {
+	userid := ctx.GetString("userid")
+	fmt.Scanf("the userid is %s", userid)
+	acc, err := fb5.GetAccountById(ctx, db, userid)
+	if err != nil {
+		slog.Error("failed to get account by id", "err", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			ctx.JSON(404, gin.H{"success": false, "error": fmt.Errorf("account not found")})
+			return
+		}
+	}
+
+	ctx.JSON(200, gin.H{"success": false, "data": acc})
+	return
 }

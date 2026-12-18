@@ -1,25 +1,28 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import Button from '#cmp/button.svelte';
-	import { auth } from '#lib/global.ts';
-	import { signNonce } from '#lib/admin.ts';
-
-	const STORAGE_KEY = 'fb5_dev_admin_privkey';
-	const sUrl = import.meta.env.VITE_API_URL ?? '';
+	import { admin } from '#lib/global.ts';
+	import { adminSign } from '#lib/api.ts';
+	import { signNonce, STORAGE_KEY } from '#lib/admin.ts';
 
 	let privKey = $state('');
 	let msg = $state('');
 	let busy = $state(false);
+	let isAdmin = $derived($admin);
 
 	const inp =
 		'w-full rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-500';
 	const btn =
 		'w-full rounded-lg bg-zinc-100 py-2 text-sm font-medium text-zinc-900 hover:bg-white disabled:opacity-50';
 
+	let { children }: { children: Snippet } = $props();
+
 	onMount(() => {
 		const saved = localStorage.getItem(STORAGE_KEY);
 		if (saved) privKey = saved;
-		loginWithKey();
+		if (privKey.trim()) {
+			void loginWithKey();
+		}
 	});
 
 	async function loginWithKey() {
@@ -35,20 +38,18 @@
 			const nonce = crypto.randomUUID();
 			const sig = await signNonce(trimmed, nonce);
 
-			const res = await fetch(`${sUrl}/admin/sign`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ nonce, sig })
-			});
-			const data = await res.json().catch(() => null);
-
-			if (!res.ok) {
-				msg = data?.error ?? `failed (${res.status})`;
+			const res = await adminSign({ nonce, sig });
+			if (!res.success) {
+				$admin = false;
+				msg = res.error ?? `failed (${res.status})`;
 				return;
 			}
-			$auth = true;
-			msg = 'verified';
+
+			const data = res.payload?.data as { isAdmin?: boolean } | undefined;
+			$admin = data?.isAdmin ?? true;
+			msg = $admin ? 'verified' : 'not admin';
 		} catch (err) {
+			$admin = false;
 			msg = err instanceof Error ? err.message : 'sign error';
 		} finally {
 			busy = false;
@@ -56,8 +57,8 @@
 	}
 </script>
 
-{#if busy}
-	{#if !$auth}
+{#if !busy}
+	{#if !isAdmin}
 		<p class="mb-4 text-center text-lg font-semibold text-zinc-100">Admin</p>
 
 		<div class="flex flex-col gap-3">
@@ -75,6 +76,6 @@
 			{/if}
 		</div>
 	{:else}
-		<p class="bg-red-500 text-6xl">Authenticated</p>
+		{@render children()}
 	{/if}
 {/if}

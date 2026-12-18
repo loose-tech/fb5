@@ -3,22 +3,68 @@ package fb5
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"math/big"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/argon2"
 )
+
+var db *sql.DB
+var rdb *redis.Client
+var jwtSecret = os.Getenv("JWT_SECRET")
+var JwtSecret = jwtSecret
+var PRODUCTION = os.Getenv("ENV") == "PRODUCTION"
+var sender Sender = &TestSender{}
+var Secure = false
+var APPURL string
+var GoogleSecret string = os.Getenv("GOOGLE_CLIENT_SECRET")
+var GoogleRedir string = EnvOr("GOOGLE_REDIRECT_URI", "http://localhost:5000/auth/callback")
+var GoogleId string = os.Getenv("GOOGLE_CLIENT_ID")
+
+func SetDB(a *sql.DB) {
+	if a == nil {
+		log.Fatalf("db is nil")
+	}
+	db = a
+}
+
+func SetRDB(a *redis.Client) {
+	if a == nil {
+		log.Fatalf("rdb is nil")
+	}
+	rdb = a
+}
+
+// the url of the client
+var clientUrl = os.Getenv("CLIENT_URL")
+
+func init() {
+
+	if jwtSecret == "" {
+		jwtSecret = "jwtSecret"
+	}
+	if clientUrl == "" {
+		clientUrl = "http://localhost:5000"
+	}
+	APPURL = EnvOr("APP_URL", "https://localhost:5173")
+
+}
 
 // OpenDB opens a pgx pool from DB_URL (default: local bentadb).
 // Caller decides what to do on error — no log.Fatal here so tests
@@ -29,7 +75,8 @@ func OpenDB() (*sql.DB, error) {
 		dsn = "postgres://postgres:Password1@localhost:53809/benta?sslmode=disable"
 	}
 
-	db, err := sql.Open("pgx", dsn)
+	var err error
+	db, err = sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
@@ -86,6 +133,9 @@ type DB interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 // password hashing
@@ -98,7 +148,7 @@ type Argon2Params struct {
 	KeyLength   uint32
 }
 
-var defaultParams = Argon2Params{
+var DefaultParams = Argon2Params{
 	Memory:      64 * 1024, // 64 MiB
 	Time:        3,
 	Parallelism: 2,
@@ -106,7 +156,9 @@ var defaultParams = Argon2Params{
 	KeyLength:   32,
 }
 
-func hashPassword(password string, p Argon2Params) (string, error) {
+var defaultParams = DefaultParams
+
+func HashPassword(password string, p Argon2Params) (string, error) {
 	salt := make([]byte, p.SaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -126,7 +178,7 @@ func hashPassword(password string, p Argon2Params) (string, error) {
 	return encoded, nil
 }
 
-func verifyPassword(password, encodedHash string) (bool, error) {
+func VerifyPassword(password, encodedHash string) (bool, error) {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("invalid argon2id hash format")
@@ -222,4 +274,88 @@ func RandRef() (string, error) {
 	}
 
 	return fmt.Sprintf("%s-%04d%c", string(p1[:]), digits.Int64(), last), nil
+}
+
+// password strenght
+var (
+	ErrPasswordTooShort = errors.New("password must be at least 8 characters")
+	ErrPasswordNoUpper  = errors.New("password must contain at least one uppercase letter")
+	ErrPasswordNoDigit  = errors.New("password must contain at least one number")
+)
+
+func CheckPassword(password string) error {
+	if utf8.RuneCountInString(password) < 8 {
+		return ErrPasswordTooShort
+	}
+
+	var hasUpper, hasDigit bool
+	for _, r := range password {
+		switch {
+		case unicode.IsUpper(r):
+			hasUpper = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		}
+		if hasUpper && hasDigit {
+			return nil
+		}
+	}
+
+	if !hasUpper {
+		return ErrPasswordNoUpper
+	}
+	return ErrPasswordNoDigit
+}
+
+func EnvOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// the auth
+
+func Norm(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func ValidEmail(email string) bool {
+	return email != "" && strings.Contains(email, "@") && !strings.ContainsAny(email, " \t\n")
+}
+
+func RandToken(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func RandCode() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return "000000"
+	}
+	for i := range b {
+		b[i] = '0' + b[i]%10
+	}
+	return string(b)
+}
+
+func Sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// tx and db
+
+// tx with response
+func NewTx() *sql.Tx {
+	tx, err := db.Begin()
+	if err != nil {
+		slog.Error("failed to start tx", "err", err)
+		return nil
+	}
+	return tx
 }

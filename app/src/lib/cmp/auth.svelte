@@ -3,7 +3,6 @@
 	import { auth } from '#lib/global.ts';
 	import Core from './core.svelte';
 	import Magic from './magic.svelte';
-	import Dev from './dev.svelte';
 
 	const sUrl = import.meta.env.VITE_API_URL;
 	let amode = $state<'core' | 'magic' | 'dev'>('core');
@@ -15,8 +14,7 @@
 
 	const inp =
 		'w-full rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-500';
-	const btn =
-		'w-full rounded-lg bg-zinc-100 py-2 text-sm font-medium text-zinc-900 hover:bg-white';
+	const btn = 'w-full rounded-lg bg-zinc-100 py-2 text-sm font-medium text-zinc-900 hover:bg-white';
 	const tab = 'flex-1 rounded-lg py-1.5 text-xs font-medium';
 	const tabOn = 'bg-zinc-100 text-zinc-900';
 	const tabOff = 'bg-transparent text-zinc-100 hover:bg-zinc-700';
@@ -67,7 +65,7 @@
 </script>
 
 {#if !checking && $auth}
-	<div class="fixed bottom-4 right-4 z-100">
+	<div class="fixed right-4 bottom-4 z-100">
 		<button
 			onclick={doLogout}
 			class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 shadow-lg hover:bg-zinc-800"
@@ -95,8 +93,10 @@
 					onclick={() => {
 						skipped = true;
 						addPass = false;
-					}}>skip for now</button
+					}}
 				>
+					skip for now
+				</button>
 			</div>
 		</div>
 	</div>
@@ -107,26 +107,30 @@
 				<button
 					type="button"
 					class={`${tab} ${amode === 'core' ? tabOn : tabOff}`}
-					onclick={() => (amode = 'core')}>core</button
+					onclick={() => (amode = 'core')}
 				>
+					core
+				</button>
 				<button
 					type="button"
 					class={`${tab} ${amode === 'magic' ? tabOn : tabOff}`}
-					onclick={() => (amode = 'magic')}>magic</button
+					onclick={() => (amode = 'magic')}
 				>
+					magic
+				</button>
 				<button
 					type="button"
 					class={`${tab} ${amode === 'dev' ? tabOn : tabOff}`}
-					onclick={() => (amode = 'dev')}>dev</button
+					onclick={() => (amode = 'dev')}
 				>
+					dev
+				</button>
 			</div>
 
 			{#if amode === 'core'}
 				<Core />
 			{:else if amode === 'magic'}
 				<Magic />
-			{:else}
-				<Dev />
 			{/if}
 		</div>
 	</div>
