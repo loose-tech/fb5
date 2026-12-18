@@ -359,3 +359,20 @@ func NewTx() *sql.Tx {
 	}
 	return tx
 }
+
+func Concat(sep string, values ...any) string {
+	if len(values) > 0 {
+		text := ""
+		for _, value := range values {
+			toappend := fmt.Sprintf("%s%s", sep, value)
+			text += toappend
+		}
+		return text
+	}
+	return ""
+}
+
+// concat
+func Concat2(values ...any) string {
+	return Concat(":", values...)
+}

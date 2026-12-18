@@ -148,6 +148,7 @@ func main() {
 		log.Fatalf("rdb: %v", err)
 	}
 	fb5.SetRDB(rdb)
+	server.SetRDB(rdb)
 	defer db.Close()
 	defer rdb.Close()
 
@@ -208,12 +209,12 @@ func main() {
 	// serve.GET("/reset/confirm", server.ResetConfirm)
 	// serve.GET("/verify/confirm", server.VerifyConfirm)
 	serve.GET("/shop/confirm", server.ShopConfirm)
-	serve.POST("/verify/send", server.VerifySend)
+	// serve.POST("/verify/send", server.VerifySend)
 	serve.POST("/verify", server.VerifyH)
 	serve.GET("/auth/google", server.GoogleStart)
 	serve.GET("/auth/callback", server.GoogleCallback)
-	serve.POST("/shop", server.ShopLogin)
-	serve.POST("/shop/verify", server.ShopVerify)
+	serve.POST("/shop", server.ShopLoginH)
+	serve.GET("/shop/verify", server.ShopVerifyH)
 
 	if vault != nil {
 		// file -> send -> saveFile; view states read metadata flags

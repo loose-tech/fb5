@@ -15,8 +15,7 @@ import (
 
 // RedeemCode verifies and burns a code. One-time, but only consumed on a
 // correct guess — wrong guesses don't destroy it.
-func RedeemCode(ctx context.Context, email, kind, code string) error {
-	key := "auth:code:" + kind + ":" + Norm(email)
+func RedeemCode(ctx context.Context, key, code string) error {
 	v, err := rdb.Get(ctx, key).Result()
 	if err != nil || subtle.ConstantTimeCompare([]byte(v), []byte(Sha256Hex(code))) != 1 {
 		slog.Error("failed to reterive the code for")
@@ -26,12 +25,15 @@ func RedeemCode(ctx context.Context, email, kind, code string) error {
 	return nil
 }
 
-// VerifyByLink marks the identity verified after a verify link click.
-func VerifyEmail(ctx context.Context, email, token string) error {
-	if err := RedeemCode(ctx, email, "verify", token); err != nil {
-		slog.Error("failed to claim code at email verification")
+// verify email
+func VerifyEmail(ctx context.Context, kind, code string) error {
+	key := Concat2(kind, code)
+	email, err := rdb.Get(ctx, key).Result()
+	if err != nil {
+		slog.Error("failed to set verify code", "err", err)
 		return err
 	}
+	email = Norm(email)
 	res, err := db.ExecContext(ctx,
 		`UPDATE auth SET vfy = true, up = now() WHERE email = $1`, email,
 	)

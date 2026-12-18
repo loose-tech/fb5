@@ -44,3 +44,5 @@ var AppendPassH gin.HandlerFunc = func(ctx *gin.Context) {
 
 	ctx.JSON(http.StatusOK, gin.H{"message": "password added"})
 }
+
+// reset password

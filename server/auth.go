@@ -38,27 +38,28 @@ func reqInfo(c *gin.Context) (ip, ua string) {
 	return c.ClientIP(), c.Request.UserAgent()
 }
 
-// NOTE: delte  it after this is shit
-func bindCreds(c *gin.Context) (string, string, bool) {
-	var req fb5.CredentialsRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Password == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "email and password required"})
-		return "", "", false
-	}
-	return req.Email, req.Password, true
-}
-
-func bindEmail(c *gin.Context) (string, bool) {
-	var req struct {
-		Email string `json:"email"`
-		Code  string `json:"code"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "email required"})
-		return "", false
-	}
-	return req.Email, true
-}
+// // NOTE: delte  it after this is shit
+// func bindCreds(c *gin.Context) (string, string, bool) {
+// 	var req fb5.CredentialsRequest
+// 	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Password == "" {
+// 		c.JSON(http.StatusBadRequest, gin.H{"error": "email and password required"})
+// 		return "", "", false
+// 	}
+// 	return req.Email, req.Password, true
+// }
+//
+// // get code and email
+// func bindEmail(c *gin.Context) (string, bool) {
+// 	var req struct {
+// 		Email string `json:"email"`
+// 		Code  string `json:"code"`
+// 	}
+// 	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" {
+// 		c.JSON(http.StatusBadRequest, gin.H{"error": "email required"})
+// 		return "", false
+// 	}
+// 	return req.Email, true
+// }
 
 // set an admin expectations
 func AuthH(c *gin.Context) {
@@ -153,16 +154,15 @@ func SignupH(ctx *gin.Context) {
 	}
 	fb5.SetCookies(ctx, toks)
 
+	code := fb5.NewCode()
 	// send email for verify
-	token, _ := fb5.IssueLink(ctx, email, "verify")
+	fb5.IssueCode(ctx, email, "auth", code)
+	// NOTE: send it
 	resp := gin.H{
 		"message":  "signed up — verify your email",
 		"userid":   ad.Id,
 		"email":    ad.Email,
 		"verified": false,
-	}
-	if !fb5.PRODUCTION && token != "" {
-		resp["link"] = fb5.LinkURL("verify", token)
 	}
 	S().With(resp).Send(ctx, 201)
 	return
@@ -220,99 +220,24 @@ var LogoutH gin.HandlerFunc = func(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, gin.H{"message": "logged out"})
 }
 
-// NOTE: its a H
-func ShopVerify(c *gin.Context) {
-	var req struct {
-		Email string `json:"email"`
-		Code  string `json:"code"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Code == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "email and code required"})
-		return
-	}
-	// TODO: update shop
-	// ip, ua := reqInfo(c)
-	// toks, err := fb5.NewSession(tx, *ad, "shop", ip, ua)
-	var err = errors.New("t his is fake error")
-	ad := fb5.AuthData{}
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-	// fb5.SetCookies(c, toks)
-	c.JSON(http.StatusOK, gin.H{"message": "logged in", "userid": ad.Id, "email": ad.Email})
-}
-
-// Me expects the Req middleware before it.
-
 // echoLink includes the clickable link in the response when not in
 // production (dev has no mail — the link stands in for the email).
-func echoLink(c *gin.Context, kind, token, msg string) {
-	if fb5.PRODUCTION {
-		c.JSON(http.StatusOK, gin.H{"message": msg})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": msg, "link": fb5.LinkURL(kind, token)})
-}
-
-// sendLink is the shared issue path for forgot/shop/verify-send.
-func sendLink(c *gin.Context, kind, msg string) {
-	email, ok := bindEmail(c)
-	if !ok {
-		return
-	}
-	token, err := fb5.IssueLink(c.Request.Context(), email, kind)
-	if err != nil {
-		if errors.Is(err, fb5.ErrCooldown) {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	echoLink(c, kind, token, msg)
-}
-
-func Forgot(c *gin.Context) {
-	sendLink(c, "reset", "reset link sent")
-}
-
-func VerifySend(c *gin.Context) {
-	sendLink(c, "verify", "verification link sent")
-}
-
-func ShopLogin(c *gin.Context) {
-	sendLink(c, "login", "sign-in link sent")
-}
-
-// NOTE: delete it  because rest should change
-// Reset accepts {email, code, password} (legacy) or {token, password} (link).
-// func (h *AuthHandlers) Reset(c *gin.Context) {
-// 	var req struct {
-// 		Email    string `json:"email"`
-// 		Code     string `json:"code"`
-// 		Token    string `json:"token"`
-// 		Password string `json:"password"`
-// 	}
-// 	if err := c.ShouldBindJSON(&req); err != nil || req.Password == "" {
-// 		c.JSON(http.StatusBadRequest, gin.H{"error": "password required"})
+// func echoLink(c *gin.Context, kind, token, msg string) {
+// 	if fb5.PRODUCTION {
+// 		c.JSON(http.StatusOK, gin.H{"message": msg})
 // 		return
 // 	}
-// 	var err error
-// 	if req.Token != "" {
-// 		err = h.auth.ResetByLink(c.Request.Context(), req.Token, req.Password)
-// 	} else if req.Email != "" && req.Code != "" {
-// 		err = fb5.Reset(c.Request.Context(), req.Email, req.Code, req.Password)
-// 	} else {
-// 		c.JSON(http.StatusBadRequest, gin.H{"error": "token or (email + code) required"})
-// 		return
-// 	}
-// 	if err != nil {
-// 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-// 		return
-// 	}
-// 	c.JSON(http.StatusOK, gin.H{"message": "password reset — log in with the new password"})
+// 	c.JSON(http.StatusOK, gin.H{"message": msg, "link": fb5.LinkURL(kind, token)})
 // }
+
+// func Forgot(c *gin.Context) {
+// 	sendLink(c, "reset", "reset link sent")
+// }
+//
+// func VerifySend(c *gin.Context) {
+// 	sendLink(c, "verify", "verification link sent")
+// }
+//
 
 // NOTE: this is to verify it using the data types and everythng this is email verification sent by link
 
@@ -351,7 +276,7 @@ func ShopConfirm(c *gin.Context) {
 		email = c.Query("e")
 	}
 
-	if err := fb5.RedeemCode(ctx, email, "login", token); err != nil {
+	if err := fb5.RedeemCode(ctx, fb5.Concat2("login", email), token); err != nil {
 		c.Redirect(http.StatusFound, frontendURL+"/auth/magic?err="+url.QueryEscape("sign-in link invalid or expired"))
 		return
 	}
@@ -380,31 +305,18 @@ func ShopConfirm(c *gin.Context) {
 }
 
 var VerifyH gin.HandlerFunc = func(ctx *gin.Context) {
-	var req struct {
-		Email string `json:"email"`
-		Code  string `json:"code"`
-	}
-	if err := ctx.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Code == "" {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "email and code required"})
+	code := ctx.Query("code")
+	if code == "" {
+		SW().Send(ctx, 400)
 		return
 	}
-	if err := fb5.RedeemCode(ctx, req.Email, "verify", req.Code); err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "something went wrong"})
-		return
-	}
-	res, err := db.ExecContext(ctx,
-		`UPDATE auth SET vfy = true, up = now() WHERE email = $1`, strings.ToLower(req.Email),
-	)
-	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "something went wrong"})
-		return
-	}
-
-	if i, _ := res.RowsAffected(); i <= 0 {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "something went wrong"})
+	if err := fb5.VerifyEmail(ctx, "auth", code); err != nil {
+		slog.Error("failed to verify email", "code", code, "err", err)
+		SW().Send(ctx, 400)
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{"message": "email verified"})
+	return
 }
 
 // signing as a admin

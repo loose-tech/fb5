@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -72,10 +73,23 @@ func IE(ctx *gin.Context, err string) {
 	Res().Set("something went wrong", err).Send(ctx, 500)
 }
 
+func NF(ctx *gin.Context, msg string) {
+	Res().Set(msg, "data not found").Send(ctx, 404)
+}
+
 func NewTx(ctx *gin.Context) *sql.Tx {
 	tx := fb5.NewTx()
 	if tx == nil {
 		IE(ctx, "internal error")
 	}
 	return tx
+}
+
+func Commit(ctx *gin.Context, tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		slog.Error("failed to commit tx", "err", err)
+		SW().Send(ctx, 400)
+		return err
+	}
+	return nil
 }

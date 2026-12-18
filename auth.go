@@ -182,30 +182,7 @@ func ClearCookies(c *gin.Context) {
 	}
 }
 
-// Req is the auth middleware. Access token from cookie or Authorization
-// bearer; on ANY access failure it falls back to the refresh cookie, rotates,
-// and sets fresh cookies on this response. Sets userid/email/sub/logged_in.
-
-// core
-
-// VerifyEmail marks the identity verified after a verify code.
-func VerifyEmailByCode(ctx context.Context, email, code string) error {
-	if err := RedeemCode(ctx, email, "verify", code); err != nil {
-		return err
-	}
-	res, err := db.ExecContext(ctx,
-		`UPDATE auth SET vfy = true, up = now() WHERE email = $1`, Norm(email),
-	)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
-// createUser inserts auth + accounts rows sharing one id. Returns the id.
+// save the auth data
 func (r *AuthData) I(db DB, hash string, ctx context.Context) error {
 	if r.Id == "" {
 		r.Id = uuid.NewString()
