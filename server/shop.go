@@ -21,8 +21,9 @@ func ShopVerifyH(c *gin.Context) {
 	if tx == nil {
 		return
 	}
+	key := fb5.Concat2("shop", code)
 	defer tx.Rollback()
-	email, err := rdb.Get(c, code).Result()
+	email, err := rdb.Get(c, key).Result()
 	if err != nil {
 		slog.Error("failed to set verify code", "err", err)
 		SW().Send(c, 400)
@@ -39,6 +40,7 @@ func ShopVerifyH(c *gin.Context) {
 		SW().Send(c, 400)
 		return
 	}
+
 	ip, ua := reqInfo(c)
 
 	toks, err := fb5.NewSession(tx, c, *ad, "shop", ip, ua)
@@ -69,19 +71,6 @@ func ShopLoginH(ctx *gin.Context) {
 	}
 	defer tx.Rollback()
 	ad, _, err := fb5.AuthByEmail(ctx, tx, email)
-	if !ad.Magic {
-		res, err := tx.ExecContext(ctx, "UPDATE auth SET magic = true WHERE id = $1", ad.Id)
-		if err != nil {
-			slog.Error("failed to update magic status", "err", err)
-			SW().Send(ctx, 400)
-			return
-		}
-
-		if aff, _ := res.RowsAffected(); aff == 0 {
-			NF(ctx, "no email has such status")
-			return
-		}
-	}
 	if err != nil {
 		slog.Error("failed to retrieve account by email", "email", email, "err", err)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -96,6 +85,19 @@ func ShopLoginH(ctx *gin.Context) {
 		} else {
 
 			SW().Send(ctx, 400)
+			return
+		}
+	}
+	if !ad.Magic {
+		res, err := tx.ExecContext(ctx, "UPDATE auth SET magic = true WHERE id = $1", ad.Id)
+		if err != nil {
+			slog.Error("failed to update magic status", "err", err)
+			SW().Send(ctx, 400)
+			return
+		}
+
+		if aff, _ := res.RowsAffected(); aff == 0 {
+			NF(ctx, "no email has such status")
 			return
 		}
 	}

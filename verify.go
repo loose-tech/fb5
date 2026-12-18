@@ -30,7 +30,7 @@ func VerifyEmail(ctx context.Context, kind, code string) error {
 	key := Concat2(kind, code)
 	email, err := rdb.Get(ctx, key).Result()
 	if err != nil {
-		slog.Error("failed to set verify code", "err", err)
+		slog.Error("failed to set verify code", "code", code, "kind", kind, "key", key, "err", err)
 		return err
 	}
 	email = Norm(email)

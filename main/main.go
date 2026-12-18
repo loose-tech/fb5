@@ -210,7 +210,7 @@ func main() {
 	// serve.GET("/verify/confirm", server.VerifyConfirm)
 	serve.GET("/shop/confirm", server.ShopConfirm)
 	// serve.POST("/verify/send", server.VerifySend)
-	serve.POST("/verify", server.VerifyH)
+	serve.GET("/verify", server.VerifyH)
 	serve.GET("/auth/google", server.GoogleStart)
 	serve.GET("/auth/callback", server.GoogleCallback)
 	serve.POST("/shop", server.ShopLoginH)

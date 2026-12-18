@@ -7,8 +7,8 @@ package fb5
 // )
 
 type AuthInfo struct {
-	Email    string
-	Password string
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 // SignUp registers an email+password identity and logs it in.
