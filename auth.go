@@ -25,8 +25,8 @@ const (
 
 // exported cookie names (defined in d.go) for the server package
 const (
-	AccessCookieName  = accessCookieName
-	RefreshCookieName = refreshCookieName
+	AccessCookieName  = "accessToken"
+	RefreshCookieName = "refreshToken"
 )
 
 var (
@@ -159,13 +159,13 @@ func sameSite() http.SameSite {
 // SetCookies stores access + refresh tokens (cookie names from d.go).
 func SetCookies(c *gin.Context, toks *SessionTokens) {
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name: accessCookieName, Value: toks.Access, Path: "/",
+		Name: AccessCookieName, Value: toks.Access, Path: "/",
 		HttpOnly: true, Secure: true, SameSite: sameSite(),
 		MaxAge: int(jwtTTL.Seconds()),
 	})
 
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name: refreshCookieName, Value: toks.Refresh, Path: "/",
+		Name: RefreshCookieName, Value: toks.Refresh, Path: "/",
 		HttpOnly: true, Secure: true, SameSite: sameSite(),
 		MaxAge: int(sessTTL.Seconds()),
 	})
@@ -173,7 +173,7 @@ func SetCookies(c *gin.Context, toks *SessionTokens) {
 
 // ClearCookies wipes both auth cookies.
 func ClearCookies(c *gin.Context) {
-	for _, name := range []string{accessCookieName, refreshCookieName} {
+	for _, name := range []string{AccessCookieName, RefreshCookieName} {
 		http.SetCookie(c.Writer, &http.Cookie{
 			Name: name, Value: "", Path: "/",
 			HttpOnly: true, Secure: true, SameSite: sameSite(),

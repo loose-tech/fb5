@@ -94,6 +94,38 @@ func AuthH(c *gin.Context) {
 
 }
 
+func IsAuthH(ctx *gin.Context) error {
+	token, err := ctx.Cookie(fb5.AccessCookieName)
+	if err != nil || token == "" {
+		if h := ctx.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
+			token = strings.TrimPrefix(h, "Bearer ")
+		}
+		return err
+	}
+	ad, err := fb5.UserFromJWT(db, ctx, token)
+	if err != nil {
+		slog.Error("failed to get user from jwt", "err", err)
+		if raw, cerr := ctx.Cookie(fb5.RefreshCookieName); cerr == nil && raw != "" {
+			if toks, rerr := fb5.Refresh(db, ctx.Request.Context(), raw); rerr == nil {
+				fb5.SetCookies(ctx, toks)
+				ad, err = fb5.UserFromJWT(db, ctx.Request.Context(), toks.Access)
+				return err
+			}
+		}
+		return err
+	}
+	if err != nil || ad == nil {
+		return err
+	}
+	ctx.Set("userid", ad.Id)
+	ctx.Set("user_id", ad.Id) // legacy key — view.go/upload.go read this
+	ctx.Set("email", ad.Email)
+	ctx.Set("sub", ad.Sub)
+	ctx.Set("logged", true)
+	ctx.Next()
+	return nil
+}
+
 // the signup
 func SignupH(ctx *gin.Context) {
 	info := fb5.AuthInfo{}
