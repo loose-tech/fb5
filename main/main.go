@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -205,7 +204,7 @@ func main() {
 	serve.POST("/login", server.LoginH)
 	serve.POST("/refresh", server.Refresh)
 	serve.POST("/logout", server.AuthH, server.LogoutH)
-	serve.GET("/me", server.AuthH, MeH)
+	serve.GET("/me", server.AuthH, server.MeH)
 	// serve.GET("/reset/confirm", server.ResetConfirm)
 	// serve.GET("/verify/confirm", server.VerifyConfirm)
 	serve.GET("/shop/confirm", server.ShopConfirm)
@@ -232,16 +231,6 @@ func main() {
 	group.POST("/purchase", server.PurchaseTicketsH)
 
 	// admin group
-	group = serve.Group("/admin")
-	group.POST("/sign", server.AdminSignH, func(ctx *gin.Context) {
-		server.S().With(gin.H{"verified": true}).Send(ctx, 200)
-		return
-	})
-
-	group.GET("/sign", server.AdminSignH, func(ctx *gin.Context) {
-		server.S().With(gin.H{"verified": true}).Send(ctx, 200)
-		return
-	})
 
 	server.SetupAdmin(serve)
 	srv := &http.Server{
@@ -255,20 +244,4 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server: %v", err)
 	}
-}
-
-func MeH(ctx *gin.Context) {
-	userid := ctx.GetString("userid")
-	fmt.Scanf("the userid is %s", userid)
-	acc, err := fb5.GetAccountById(ctx, db, userid)
-	if err != nil {
-		slog.Error("failed to get account by id", "err", err)
-		if errors.Is(err, sql.ErrNoRows) {
-			ctx.JSON(404, gin.H{"success": false, "error": fmt.Errorf("account not found")})
-			return
-		}
-	}
-
-	ctx.JSON(200, gin.H{"success": false, "data": acc})
-	return
 }

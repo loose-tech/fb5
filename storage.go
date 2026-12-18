@@ -33,8 +33,8 @@ type UploadRequest struct {
 	DisplayName  string // original name, saved in metadata
 	DeclaredMIME string
 	SizeBytes    int64
-	State        State    // public | protected | useronly
-	User         *string  // optional account binding, nullable in DB
+	State        State     // public | protected | useronly
+	User         *string   // optional account binding, nullable in DB
 	Body         io.Reader // raw file bytes, server saves them to S3
 }
 
@@ -54,9 +54,9 @@ type ViewResult struct {
 	FileID      string            `json:"file_id"`
 	DisplayName string            `json:"display_name"`
 	Status      SecurityStatus    `json:"status"`
-	URL         string            `json:"url"`           // view link: CDN (signed inline or public) or isolated quarantine download URL
-	DownloadURL string            `json:"download_url"`  // download link: forces attachment with ORIGINAL name
-	Headers     map[string]string `json:"headers"`       // Recommended response headers (CSP, Disposition, nosniff)
+	URL         string            `json:"url"`          // view link: CDN (signed inline or public) or isolated quarantine download URL
+	DownloadURL string            `json:"download_url"` // download link: forces attachment with ORIGINAL name
+	Headers     map[string]string `json:"headers"`      // Recommended response headers (CSP, Disposition, nosniff)
 	Warning     string            `json:"warning,omitempty"`
 }
 

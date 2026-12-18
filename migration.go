@@ -77,7 +77,7 @@ var migrations = []string{
 	)`,
 	`CREATE TABLE IF NOT EXISTS products (
 		id UUID PRIMARY KEY,
-		sku UUID NOT NULL,
+		sku TEXT NOT NULL,
 		name TEXT NOT NULL,
 		"desc" TEXT,
 		price NUMERIC(12,4) NOT NULL,
@@ -90,7 +90,6 @@ var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS orders (
 		id UUID PRIMARY KEY,
 		userid UUID references  accounts(id),
-		sku UUID NOT NULL,
 		status VARCHAR(50) NOT NULL DEFAULT 'pending',
 		-- this is the upload id
 		proff UUID,
