@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loose-tech/fb5"
 )
@@ -52,6 +53,24 @@ func (m *memRepo) UpdateStatus(_ context.Context, fileID string, status fb5.Secu
 	return nil
 }
 
+func (m *memRepo) ListByState(_ context.Context, state fb5.State, userID *string) ([]fb5.FileRecord, error) {
+	var out []fb5.FileRecord
+	for _, rec := range m.recs {
+		if rec.State != state {
+			continue
+		}
+		if userID != nil {
+			ownerMatch := rec.OwnerID == *userID
+			boundMatch := rec.UserID != nil && *rec.UserID == *userID
+			if !ownerMatch && !boundMatch {
+				continue
+			}
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
 // 1x1 transparent PNG, valid magic bytes
 var pngBytes = func() []byte {
 	raw, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -63,12 +82,8 @@ var pngBytes = func() []byte {
 
 var htmlBytes = []byte("<html><body><script>alert(1)</script></body></html>")
 
-// TestS3CDNE2E proves the S3 flow + CDN download against the compose stack.
 // Run: docker compose up -d && FB5_E2E=1 go test ./... -run TestS3CDNE2E
-func TestS3CDNE2E(t *testing.T) {
-	if os.Getenv("FB5_E2E") == "" {
-		t.Skip("set FB5_E2E=1 with compose stack up to run S3/CDN e2e")
-	}
+func TestS3CDN(t *testing.T) {
 
 	ctx := context.Background()
 
@@ -107,37 +122,55 @@ func TestS3CDNE2E(t *testing.T) {
 	}
 
 	repo := newMemRepo()
-	vault := fb5.NewVaultService(fb5.VaultServiceConfig{
-		Repo:             repo,
-		Store:            store,
-		QuarantineBucket: quarantine,
-		CleanBucket:      clean,
-		CDNBaseURL:       envOr("CDN_BASE_URL", "http://localhost:9008/cdn"),
-		SigningSecret:    []byte("test-secret"),
-		MaxSizeBytes:     1 << 20,
-	})
+	fb5.Init(repo, store, nil)
 
 	t.Run("clean png saved and served via CDN", func(t *testing.T) {
-		res, err := vault.Upload(ctx, fb5.UploadRequest{
-			OwnerID:      "user-1",
-			DisplayName:  "pixel.png",
-			DeclaredMIME: "image/png",
-			SizeBytes:    int64(len(pngBytes)),
-			State:        fb5.StatePublic,
-			Body:         bytes.NewReader(pngBytes),
-		})
-		if err != nil {
-			t.Fatalf("upload: %v", err)
+		st, metas := fb5.Upload(
+			ctx,
+			nil,
+			fb5.GlobalInfo{
+				BatchID:   "e2e-clean-png",
+				Owner:     "user-1",
+				Protected: false,
+			},
+			[]fb5.UploadData{
+				{
+					Meta: fb5.Metadata{
+						OriginalName: "pixel.png",
+						Protected:    false,
+						Owner:        "user-1",
+					},
+					MIME:      "image/png",
+					SizeBytes: int64(len(pngBytes)),
+					Body:      bytes.NewReader(pngBytes),
+				},
+			},
+		)
+		if st.Failed != 0 || len(metas) != 1 {
+			t.Fatalf("upload failed: status=%+v metas=%+v", st, metas)
 		}
-		objKey := repo.recs[res.FileID].ObjectKey
+
+		objKey := repo.recs[metas[0].Id].ObjectKey
 		defer store.Delete(ctx, quarantine, objKey)
 		defer store.Delete(ctx, clean, objKey)
 
-		if res.Status != fb5.StatusClean {
-			t.Fatalf("expected clean, got %s", res.Status)
+		viewed, errs := fb5.View(ctx, metas)
+		if len(errs) != 0 {
+			t.Fatalf("view errors: %+v", errs)
 		}
+		res := viewed[0]
 		if !strings.HasPrefix(res.URL, "http://localhost:9008/cdn/") {
 			t.Fatalf("unexpected CDN URL: %s", res.URL)
+		}
+
+		// stored public records should resolve to the same CDN URL via View
+		recs, err := repo.ListByState(ctx, fb5.StatePublic, nil)
+		if err != nil || len(recs) == 0 {
+			t.Fatalf("list public: recs=%+v err=%v", recs, err)
+		}
+		listedMetas, errs := fb5.View(ctx, []fb5.Metadata{{Id: recs[0].ID}})
+		if len(errs) != 0 || listedMetas[0].URL != res.URL {
+			t.Fatalf("expected public metadata URL %s, got %+v errs=%+v", res.URL, listedMetas, errs)
 		}
 
 		// quarantine copy removed after promotion
@@ -164,29 +197,43 @@ func TestS3CDNE2E(t *testing.T) {
 	})
 
 	t.Run("protected png returns signed URL", func(t *testing.T) {
-		res, err := vault.Upload(ctx, fb5.UploadRequest{
-			OwnerID:      "user-2",
-			DisplayName:  "secret.png",
-			DeclaredMIME: "image/png",
-			SizeBytes:    int64(len(pngBytes)),
-			State:        fb5.StateProtected,
-			Body:         bytes.NewReader(pngBytes),
-		})
-		if err != nil {
-			t.Fatalf("upload: %v", err)
+		st, metas := fb5.Upload(
+			ctx,
+			nil,
+			fb5.GlobalInfo{
+				BatchID:   "e2e-protected-png",
+				Owner:     "user-2",
+				Protected: true,
+			},
+			[]fb5.UploadData{
+				{
+					Meta: fb5.Metadata{
+						OriginalName: "secret.png",
+						Protected:    true,
+						Owner:        "user-2",
+					},
+					MIME:      "image/png",
+					SizeBytes: int64(len(pngBytes)),
+					Body:      bytes.NewReader(pngBytes),
+				},
+			},
+		)
+		if st.Failed != 0 || len(metas) != 1 {
+			t.Fatalf("upload failed: status=%+v metas=%+v", st, metas)
 		}
-		objKey := repo.recs[res.FileID].ObjectKey
+
+		objKey := repo.recs[metas[0].Id].ObjectKey
 		defer store.Delete(ctx, clean, objKey)
 
-		if res.Status != fb5.StatusClean || res.URL == "" {
-			t.Fatalf("expected clean signed URL, got %+v", res)
+		viewed, errs := fb5.View(ctx, metas)
+		if len(errs) != 0 || viewed[0].URL == "" {
+			t.Fatalf("expected clean signed URL, got viewed=%+v errs=%+v", viewed, errs)
 		}
-		// minio presigned URL: S3 signature + original download filename
+		res := viewed[0]
 		if !strings.Contains(res.URL, "X-Amz-Signature") || !strings.Contains(res.URL, "response-content-disposition") {
 			t.Fatalf("expected S3 presigned URL with download name, got: %s", res.URL)
 		}
 
-		// signed URL still serves through nginx (token verification is CDN-side in prod)
 		httpRes, err := http.Get(res.URL)
 		if err != nil {
 			t.Fatalf("signed GET: %v", err)
@@ -198,28 +245,56 @@ func TestS3CDNE2E(t *testing.T) {
 	})
 
 	t.Run("html payload blocked, quarantined download allowed", func(t *testing.T) {
-		res, err := vault.Upload(ctx, fb5.UploadRequest{
-			OwnerID:      "user-3",
-			DisplayName:  "fake.png",
-			DeclaredMIME: "image/png", // lies about content
-			SizeBytes:    int64(len(htmlBytes)),
-			Body:         bytes.NewReader(htmlBytes),
-		})
+		owner := "user-3"
+		st, metas := fb5.Upload(
+			ctx,
+			nil,
+			fb5.GlobalInfo{
+				BatchID:   "e2e-html-blocked",
+				Owner:     owner,
+				User:      &owner,
+				Protected: true,
+			},
+			[]fb5.UploadData{
+				{
+					Meta: fb5.Metadata{
+						OriginalName: "fake.png",
+						Protected:    true,
+						User:         &owner,
+						Owner:        owner,
+					},
+					MIME:      "image/png",
+					SizeBytes: int64(len(htmlBytes)),
+					Body:      bytes.NewReader(htmlBytes),
+				},
+			},
+		)
+		if st.Failed != 1 || len(metas) != 1 {
+			t.Fatalf("expected failed upload, got status=%+v metas=%+v", st, metas)
+		}
+
+		rec, err := repo.Get(ctx, metas[0].Id)
 		if err != nil {
-			t.Fatalf("upload: %v", err)
+			t.Fatalf("repo get: %v", err)
 		}
-		objKey := repo.recs[res.FileID].ObjectKey
-		defer store.Delete(ctx, quarantine, objKey)
-		defer store.Delete(ctx, clean, objKey)
+		defer store.Delete(ctx, quarantine, rec.ObjectKey)
+		defer store.Delete(ctx, clean, rec.ObjectKey)
 
-		if res.Status != fb5.StatusInsecure {
-			t.Fatalf("expected insecure, got %s", res.Status)
-		}
-		if res.URL == "" || res.Warning == "" {
-			t.Fatalf("expected quarantine URL + warning, got %+v", res)
+		if rec.Status != fb5.StatusInsecure {
+			t.Fatalf("expected insecure, got %s", rec.Status)
 		}
 
-		httpRes, err := http.Get(res.URL)
+		_, errs := fb5.View(ctx, metas)
+		if errs[metas[0].Id] == nil {
+			t.Fatalf("expected ErrFileInsecure from View, got nil")
+		}
+
+		qURL, err := store.PresignGet(ctx, quarantine, rec.ObjectKey, rec.DisplayName, 2*time.Minute)
+		if err != nil || qURL == "" {
+			t.Fatalf("presign quarantine: url=%s err=%v", qURL, err)
+		}
+
+		httpRes, err := http.Get(qURL)
 		if err != nil {
 			t.Fatalf("quarantine GET: %v", err)
 		}

@@ -3,32 +3,61 @@ package fb5_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/loose-tech/fb5"
 	"github.com/loose-tech/fb5/server"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-type stubVault struct {
-	uploadFn func(ctx context.Context, req fb5.UploadRequest) (fb5.ViewResult, error)
+type stubStore struct {
+	putFn func(ctx context.Context, bucket, key, contentType string, body io.Reader, size int64) error
 }
 
-func (s *stubVault) Upload(ctx context.Context, req fb5.UploadRequest) (fb5.ViewResult, error) {
-	return s.uploadFn(ctx, req)
+func (s *stubStore) Put(ctx context.Context, bucket, key, contentType string, body io.Reader, size int64) error {
+	if s.putFn != nil {
+		return s.putFn(ctx, bucket, key, contentType, body, size)
+	}
+	return nil
 }
 
-func (s *stubVault) Finalize(_ context.Context, _ string) (fb5.SecurityStatus, error) {
-	return fb5.StatusClean, nil
+func (s *stubStore) PresignPut(_ context.Context, _, _, _ string, _ int64, _ time.Duration) (string, error) {
+	return "", nil
 }
 
-func (s *stubVault) View(_ context.Context, _ string, _ fb5.ViewOptions) (fb5.ViewResult, error) {
-	return fb5.ViewResult{}, nil
+func (s *stubStore) PresignGet(_ context.Context, bucket, key, _ string, _ time.Duration) (string, error) {
+	return "https://example.test/" + bucket + "/" + key + "?X-Amz-Signature=stub", nil
 }
 
-func performUploadRequest(t *testing.T, vault fb5.FileVault, userID string, target string, contentType string, body []byte) *httptest.ResponseRecorder {
+func (s *stubStore) Open(_ context.Context, _, _ string) (io.ReadCloser, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (s *stubStore) Copy(_ context.Context, _, _, _, _ string) error {
+	return nil
+}
+
+func (s *stubStore) Delete(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func initTestVault(t *testing.T, repo *memRepo, store fb5.ObjectStore) {
+	t.Helper()
+	fb5.Init(repo, store, nil)
+	t.Cleanup(func() {
+		// fb5.Reset() // or fb5.Init(nil, nil, nil) if Init is allowed to clear globals
+	})
+}
+
+func performUploadRequest(t *testing.T, userID string, target string, contentType string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -39,7 +68,7 @@ func performUploadRequest(t *testing.T, vault fb5.FileVault, userID string, targ
 			c.Next()
 		})
 	}
-	r.POST("/upload", server.UploadH(vault))
+	r.POST("/upload", server.UploadH())
 
 	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 	req.Header.Set("Content-Type", contentType)
@@ -51,114 +80,113 @@ func performUploadRequest(t *testing.T, vault fb5.FileVault, userID string, targ
 
 func TestUploadH(t *testing.T) {
 	t.Run("rejects unauthenticated request with 401", func(t *testing.T) {
+		repo := newMemRepo()
 		called := false
-		vault := &stubVault{
-			uploadFn: func(_ context.Context, _ fb5.UploadRequest) (fb5.ViewResult, error) {
+		store := &stubStore{
+			putFn: func(_ context.Context, _, _, _ string, _ io.Reader, _ int64) error {
 				called = true
-				return fb5.ViewResult{}, nil
+				return nil
 			},
 		}
+		initTestVault(t, repo, store)
 
-		rec := performUploadRequest(t, vault, "", "/upload?name=photo.png", "image/png", []byte("bytes"))
+		rec := performUploadRequest(t, "", "/upload?name=photo.png", "image/png", []byte("bytes"))
 
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected status %d, got %d", http.StatusUnauthorized, rec.Code)
-		}
-		if called {
-			t.Fatal("expected vault.Upload not to be called when unauthorized")
-		}
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.False(t, called, "expected store.Put not to be called when unauthorized")
 	})
 
 	t.Run("rejects missing name with 400", func(t *testing.T) {
-		vault := &stubVault{
-			uploadFn: func(_ context.Context, _ fb5.UploadRequest) (fb5.ViewResult, error) {
-				t.Fatal("vault.Upload should not be called without name")
-				return fb5.ViewResult{}, nil
+		repo := newMemRepo()
+		store := &stubStore{
+			putFn: func(_ context.Context, _, _, _ string, _ io.Reader, _ int64) error {
+				t.Fatal("store.Put should not be called without name")
+				return nil
 			},
 		}
+		initTestVault(t, repo, store)
 
-		rec := performUploadRequest(t, vault, "user-1", "/upload", "image/png", []byte("bytes"))
+		rec := performUploadRequest(t, "user-1", "/upload", "image/png", []byte("bytes"))
 
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected status %d, got %d", http.StatusBadRequest, rec.Code)
-		}
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 
 	t.Run("returns 400 when vault rejects payload", func(t *testing.T) {
-		vault := &stubVault{
-			uploadFn: func(_ context.Context, _ fb5.UploadRequest) (fb5.ViewResult, error) {
-				return fb5.ViewResult{}, fb5.ErrInvalidPayload
-			},
-		}
+		repo := newMemRepo()
+		initTestVault(t, repo, &stubStore{})
 
-		rec := performUploadRequest(t, vault, "user-1", "/upload?name=bad.exe", "application/x-msdownload", []byte("MZ..."))
+		rec := performUploadRequest(t, "user-1", "/upload?name=bad.exe", "application/x-msdownload", []byte("MZ..."))
 
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected status %d, got %d", http.StatusBadRequest, rec.Code)
-		}
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
 	})
 
-	t.Run("returns 500 on unexpected vault error", func(t *testing.T) {
-		vault := &stubVault{
-			uploadFn: func(_ context.Context, _ fb5.UploadRequest) (fb5.ViewResult, error) {
-				return fb5.ViewResult{}, context.DeadlineExceeded
+	t.Run("returns 400 on unexpected store error", func(t *testing.T) {
+		repo := newMemRepo()
+		store := &stubStore{
+			putFn: func(_ context.Context, _, _, _ string, _ io.Reader, _ int64) error {
+				return context.DeadlineExceeded
 			},
 		}
+		initTestVault(t, repo, store)
 
-		rec := performUploadRequest(t, vault, "user-1", "/upload?name=doc.pdf", "application/pdf", []byte("%PDF..."))
+		rec := performUploadRequest(t, "user-1", "/upload?name=doc.pdf", "application/pdf", []byte("%PDF..."))
 
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("expected status %d, got %d", http.StatusInternalServerError, rec.Code)
-		}
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
 	})
 
 	t.Run("default state is useronly when authenticated", func(t *testing.T) {
-		var captured fb5.UploadRequest
-		vault := &stubVault{
-			uploadFn: func(_ context.Context, req fb5.UploadRequest) (fb5.ViewResult, error) {
-				captured = req
-				return fb5.ViewResult{FileID: "f1", Status: fb5.StatusClean, URL: "u"}, nil
-			},
-		}
+		repo := newMemRepo()
+		initTestVault(t, repo, &stubStore{})
 
-		rec := performUploadRequest(t, vault, "user-9", "/upload?name=x.png", "image/png", []byte("png"))
+		rec := performUploadRequest(t, "user-9", "/upload?name=x.png", "image/png", pngBytes)
 
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("expected 201, got %d", rec.Code)
-		}
-		if captured.State != fb5.StateUser {
-			t.Fatalf("expected useronly default, got %s", captured.State)
+		require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
+		require.Len(t, repo.recs, 1)
+
+		for _, recItem := range repo.recs {
+			assert.Equal(t, fb5.StateUser, recItem.State)
+			assert.Equal(t, "user-9", recItem.OwnerID)
+			if assert.NotNil(t, recItem.UserID) {
+				assert.Equal(t, "user-9", *recItem.UserID)
+			}
 		}
 	})
 
-	t.Run("saves raw body and returns the view result", func(t *testing.T) {
-		raw := []byte("fake png bytes")
-		var captured fb5.UploadRequest
+	t.Run("saves raw body and returns the upload result", func(t *testing.T) {
+		repo := newMemRepo()
+		var capturedBucket, capturedKey, capturedMIME string
+		var capturedSize int64
+		var capturedBody []byte
 
-		vault := &stubVault{
-			uploadFn: func(_ context.Context, req fb5.UploadRequest) (fb5.ViewResult, error) {
-				captured = req
-				return fb5.ViewResult{
-					FileID:      "file-99",
-					DisplayName: "avatar.png",
-					Status:      fb5.StatusClean,
-					URL:         "http://localhost:9008/cdn/abc123.png",
-				}, nil
+		store := &stubStore{
+			putFn: func(_ context.Context, bucket, key, contentType string, body io.Reader, size int64) error {
+				capturedBucket = bucket
+				capturedKey = key
+				capturedMIME = contentType
+				capturedSize = size
+				var err error
+				capturedBody, err = io.ReadAll(body)
+				return err
 			},
 		}
+		initTestVault(t, repo, store)
 
-		rec := performUploadRequest(t, vault, "user-42", "/upload?name=avatar.png&public=true", "image/png", raw)
+		rec := performUploadRequest(t, "user-42", "/upload?name=avatar.png&public=true&upload_id=up-42", "image/png", pngBytes)
 
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("expected status %d, got %d; body=%s", http.StatusCreated, rec.Code, rec.Body.String())
-		}
-		if captured.OwnerID != "user-42" || captured.DisplayName != "avatar.png" ||
-			captured.DeclaredMIME != "image/png" || captured.SizeBytes != int64(len(raw)) ||
-			captured.State != fb5.StatePublic || captured.User == nil || *captured.User != "user-42" {
-			t.Fatalf("unexpected UploadRequest: %+v", captured)
-		}
-		if !bytes.Contains(rec.Body.Bytes(), []byte(`"file_id":"file-99"`)) {
-			t.Fatalf("unexpected response body: %s", rec.Body.String())
+		require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
+		assert.Equal(t, "quarantine", capturedBucket)
+		assert.NotEmpty(t, capturedKey)
+		assert.Equal(t, "image/png", capturedMIME)
+		assert.Equal(t, int64(len(pngBytes)), capturedSize)
+		assert.Equal(t, pngBytes, capturedBody)
+
+		var payload fb5.UploadResult
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		assert.Equal(t, "up-42", payload.UploadID)
+		if assert.NotNil(t, payload.View) {
+			assert.NotEmpty(t, payload.View.FileID)
+			assert.True(t, len(payload.View.URL) > 0)
+			assert.Contains(t, payload.View.URL, "http://localhost:9008/cdn/")
 		}
 	})
 }

@@ -118,3 +118,24 @@ func scanFile(s scanner) (FileRecord, error) {
 		&rec.State, &rec.UploadedDate)
 	return rec, err
 }
+
+// ListByState returns finalized (clean) files matching state, optionally
+// filtered by userID for useronly records.
+func (r *SQLRepo) ListByState(ctx context.Context, state State, userID *string) ([]FileRecord, error) {
+	switch state {
+	case StatePublic:
+		return r.ListPublic(ctx)
+	case StateProtected:
+		return r.ListProtected(ctx)
+	case StateUser:
+		if userID == nil || *userID == "" {
+			return nil, ErrAccessDenied
+		}
+		return r.query(ctx, `SELECT `+fileCols+`
+			FROM files
+			WHERE status = 'clean' AND state = 'useronly' AND (user_id = $1 OR owner_id = $1)
+			ORDER BY crt DESC`, *userID)
+	default:
+		return nil, fmt.Errorf("unsupported state %q: %w", state, ErrInvalidPayload)
+	}
+}

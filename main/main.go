@@ -159,17 +159,8 @@ func main() {
 	cancel()
 
 	repo := fb5.NewSQLRepo(db)
-	var vault fb5.FileVault
 	if store != nil {
-		vault = fb5.NewVaultService(fb5.VaultServiceConfig{
-			Repo:             repo,
-			Store:            store,
-			QuarantineBucket: fb5.EnvOr("S3_QUARANTINE_BUCKET", "quarantine"),
-			CleanBucket:      fb5.EnvOr("S3_CLEAN_BUCKET", "clean-cdn"),
-			CDNBaseURL:       fb5.EnvOr("CDN_BASE_URL", "http://localhost:9008/cdn"),
-			SigningSecret:    []byte(fb5.EnvOr("CDN_SIGNING_SECRET", "dev-secret-change-in-prod")),
-			MaxSizeBytes:     20 << 20,
-		})
+		fb5.Init(repo, store, rdb)
 	}
 
 	// own auth: core (password+google) / shop (magic) / admin (ed25519)
@@ -215,15 +206,9 @@ func main() {
 	serve.POST("/shop", server.ShopLoginH)
 	serve.GET("/shop/verify", server.ShopVerifyH)
 
-	if vault != nil {
-		// file -> send -> saveFile; view states read metadata flags
-		serve.POST("/upload", server.AuthH, server.UploadH(vault))
-		serve.GET("/view", server.AuthH, server.ViewH(vault, repo))
-	} else {
-		serve.GET("/view", func(c *gin.Context) {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "s3 not configured"})
-		})
-	}
+	// file -> send -> saveFile; view states read metadata flags
+	serve.POST("/upload", server.AuthH, server.UploadH())
+	serve.GET("/view", server.AuthH, server.ViewH())
 
 	group := serve.Group("/account")
 	group.POST("/invite", server.InvitedH)
