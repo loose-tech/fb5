@@ -370,3 +370,21 @@ func AdminSignH(ctx *gin.Context) {
 	ctx.Set("is_admin", true)
 	ctx.Next()
 }
+
+func IsAdminH(ctx *gin.Context) {
+	var req struct {
+		Nonce string `json:"nonce"`
+		Sig   string `json:"sig"`
+	}
+	req.Nonce = ctx.Query("nonce")
+	req.Sig = ctx.Query("sig")
+	if req.Nonce == "" || req.Sig == "" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "nonce and sig required"})
+		return
+	}
+	if err := fb5.AdminSign(ctx, req.Nonce, req.Sig); err != nil {
+		return
+	}
+	ctx.Set("is_admin", true)
+	ctx.Next()
+}

@@ -110,49 +110,131 @@ func TestUpload2H(t *testing.T) {
 	deps := setupServerTest(t)
 	owner := uuid.NewString()
 
+	type uploadEnvelope struct {
+		Success bool   `json:"success"`
+		Msg     string `json:"msg"`
+		Err     string `json:"err"`
+		Data    struct {
+			Items  []fb5.Metadata `json:"items"`
+			Errors []string       `json:"errors"`
+		} `json:"data"`
+	}
+
 	t.Run("rejects missing multipart body", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodPost, "/upload?owner="+owner, nil)
+		c.Request = httptest.NewRequest(http.MethodPost, "/upload?of="+owner, nil)
 
 		server.UploadH(c)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
+
+		var resp uploadEnvelope
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.False(t, resp.Success)
+		assert.NotEmpty(t, resp.Err)
+	})
+
+	t.Run("rejects multipart form with no files", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		require.NoError(t, mw.Close())
+
+		req := httptest.NewRequest(http.MethodPost, "/upload?of="+owner, &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		deps.router.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+
+		var resp uploadEnvelope
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.False(t, resp.Success)
+		assert.Contains(t, resp.Err, fb5.ErrInvalidPayload.Error())
+	})
+
+	t.Run("rejects zero-byte file", func(t *testing.T) {
+		body, ct := newMultipartBody(t, "files", "empty.png", "image/png", []byte{})
+		req := httptest.NewRequest(http.MethodPost, "/upload?of="+owner, body)
+		req.Header.Set("Content-Type", ct)
+		w := httptest.NewRecorder()
+		deps.router.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+
+		var resp uploadEnvelope
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Empty(t, resp.Data.Items)
+		assert.NotEmpty(t, resp.Data.Errors)
 	})
 
 	t.Run("uploads public and protected files", func(t *testing.T) {
 		body, ct := newMultipartBody(t, "files", "pub.png", "image/png", validPNG)
-		req := httptest.NewRequest(http.MethodPost, "/upload?owner="+owner, body)
+		req := httptest.NewRequest(http.MethodPost, "/upload?of="+owner, body)
 		req.Header.Set("Content-Type", ct)
 		w := httptest.NewRecorder()
 		deps.router.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code)
-		var resp struct {
-			Items []fb5.Metadata `json:"items"`
-		}
+		var resp uploadEnvelope
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-		require.Len(t, resp.Items, 1)
-		assert.False(t, resp.Items[0].Protected)
-		t.Cleanup(func() { deps.cleanup(resp.Items[0].Id, resp.Items[0].Blob) })
+		assert.True(t, resp.Success)
+		require.Len(t, resp.Data.Items, 1)
+		assert.False(t, resp.Data.Items[0].Protected)
+		assert.Equal(t, owner, resp.Data.Items[0].Owner)
+		pubItem := resp.Data.Items[0]
+		t.Cleanup(func() { deps.cleanup(pubItem.Id, pubItem.Blob) })
 
 		pBody, pCT := newMultipartBody(t, "file", "secret.png", "image/png", validPNG)
-		pReq := httptest.NewRequest(http.MethodPost, "/upload?owner="+owner+"&protected=true", pBody)
+		pReq := httptest.NewRequest(http.MethodPost, "/upload?of="+owner+"&pr=true", pBody)
 		pReq.Header.Set("Content-Type", pCT)
 		pW := httptest.NewRecorder()
 		deps.router.ServeHTTP(pW, pReq)
 
 		require.Equal(t, http.StatusOK, pW.Code)
-		var pResp struct {
-			Items []fb5.Metadata `json:"items"`
-		}
+		var pResp uploadEnvelope
 		require.NoError(t, json.Unmarshal(pW.Body.Bytes(), &pResp))
-		require.Len(t, pResp.Items, 1)
-		assert.True(t, pResp.Items[0].Protected)
-		t.Cleanup(func() { deps.cleanup(pResp.Items[0].Id, pResp.Items[0].Blob) })
+		assert.True(t, pResp.Success)
+		require.Len(t, pResp.Data.Items, 1)
+		assert.True(t, pResp.Data.Items[0].Protected)
+		assert.Equal(t, owner, pResp.Data.Items[0].Owner)
+		privItem := pResp.Data.Items[0]
+		t.Cleanup(func() { deps.cleanup(privItem.Id, privItem.Blob) })
+	})
+
+	t.Run("uploads multiple files concurrently", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for i, name := range []string{"one.png", "two.png", "three.png"} {
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files"; filename="%s"`, name))
+			h.Set("Content-Type", "image/png")
+			part, err := mw.CreatePart(h)
+			require.NoError(t, err)
+			_, err = part.Write(validPNG)
+			require.NoError(t, err)
+			_ = i
+		}
+		require.NoError(t, mw.Close())
+
+		req := httptest.NewRequest(http.MethodPost, "/upload?of="+owner, &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		deps.router.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp uploadEnvelope
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.True(t, resp.Success)
+		require.Len(t, resp.Data.Items, 3)
+		for _, item := range resp.Data.Items {
+			it := item
+			t.Cleanup(func() { deps.cleanup(it.Id, it.Blob) })
+		}
 	})
 }
 
-func TestUpload2ListAndViewH(t *testing.T) {
+// Tests list filtering and view redirects for public and protected uploads.
+func TestUploadListViewH(t *testing.T) {
 	deps := setupServerTest(t)
 	owner := uuid.NewString()
 
@@ -181,10 +263,13 @@ func TestUpload2ListAndViewH(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, w.Code)
 		var body struct {
-			Items []fb5.Metadata `json:"items"`
+			Success bool `json:"success"`
+			Data    struct {
+				Items []fb5.Metadata `json:"items"`
+			} `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-		assert.Len(t, body.Items, 2)
+		assert.Len(t, body.Data.Items, 2)
 	})
 
 	t.Run("ViewH redirects public to CDN and protected to presigned URL", func(t *testing.T) {

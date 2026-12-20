@@ -26,7 +26,7 @@ export interface AdminSigner {
 
 export type QueryParams = Record<string, string | number | boolean | undefined>;
 
-function buildUrl(path: string, params?: QueryParams): string {
+export function buildUrl(path: string, params?: QueryParams): string {
 	const base = path.startsWith("http://") || path.startsWith("https://") ? path : `${sUrl}${path}`;
 	const url = new URL(base);
 	if (params) {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -19,10 +20,10 @@ func GetData(ctx *gin.Context, data any) error {
 
 // RESPONSE
 type Response struct {
-	Success bool
-	Msg     string
-	Err     string
-	Data    any
+	Success bool   `json:"success"`
+	Msg     string `json:"msg,omitempty"`
+	Err     string `json:"err,omitempty"`
+	Data    any    `json:"data,omitempty"`
 }
 
 func (r *Response) With(data any) *Response {
@@ -92,4 +93,26 @@ func Commit(ctx *gin.Context, tx *sql.Tx) error {
 		return err
 	}
 	return nil
+}
+
+// handler helpers
+
+func mustLogged(ctx *gin.Context) (*fb5.AuthData, error) {
+	id := ctx.GetString("userid")
+	if !ctx.GetBool("logged") && id == "" {
+		Res().Set("not authenticated", "unauthorized").Send(ctx, http.StatusForbidden)
+		return nil, sql.ErrNoRows
+	}
+	ad, err := fb5.GetAuthDataById(ctx, db, id)
+	if err != nil {
+		slog.Debug("failed to get auth by id", "err", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			NF(ctx, "no such account")
+			return nil, err
+		}
+		SW().Send(ctx, 400)
+		return nil, err
+	}
+
+	return ad, nil
 }
