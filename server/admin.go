@@ -1,7 +1,10 @@
 package server
 
 import (
+	"database/sql"
+	"errors"
 	"log/slog"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/loose-tech/fb5"
@@ -92,6 +95,29 @@ var ApproveOrderH gin.HandlerFunc = func(ctx *gin.Context) {
 
 }
 
+// get  products
+
+var GetProductH gin.HandlerFunc = func(ctx *gin.Context) {
+	offset, _ := strconv.Atoi(ctx.Query("offset"))
+	limit, _ := strconv.Atoi(ctx.Query("limit"))
+	if limit == 0 {
+		limit = 100
+	}
+	prod, err := fb5.GetProducts(ctx, db, offset, limit)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			S().With(fb5.ProductList{Items: []fb5.ProductDisplay{}}).Send(ctx, 200)
+			return
+		}
+		SW().Send(ctx, 200)
+		slog.Error("failed to get products", "err", err)
+		return
+	}
+
+	S().With(prod).Send(ctx, 200)
+
+}
+
 func SetupAdmin(e *gin.Engine) {
 
 	group := e.Group("/products")
@@ -100,6 +126,7 @@ func SetupAdmin(e *gin.Engine) {
 	group.POST("/new", AdminSignH, CreateProductH)
 	group.POST("/update", UpdateProductH)
 	group.DELETE("", DeletedProductH)
+	group.GET("", GetProductH)
 
 	group = e.Group("/order")
 	group.POST("/new", CreateOrderH)

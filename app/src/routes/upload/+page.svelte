@@ -1,37 +1,42 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { cardUrl, isImage, list, type Metadata } from '#lib/upload.ts';
+	import { cardUrl, isImage, list, type Filter, type Metadata } from '#lib/upload.ts';
 	import Upload from '#cmp/upload.svelte';
 
 	type Tab = 'all' | 'public' | 'protected' | 'mine';
 
 	let items = $state<Metadata[]>([]);
 	let tab = $state<Tab>('all');
-	let ofFilter = $state('');
-	let prUpload = $state(false);
-	let adminMode = $state(false);
-	let limit = $state(12);
-	let offset = $state(0);
+	let admin = $state(false);
+	let attempts = $state(1);
 	let loading = $state(false);
 	let error = $state('');
 
-	async function load(nextOffset = offset) {
+	let filter = $state<Filter>({
+		all: true,
+		public: true,
+		protected: false,
+		mine: false,
+		of: '',
+		limit: 12,
+		offset: 0
+	});
+
+	function syncTabToFilter(mode: Tab) {
+		tab = mode;
+		filter.all = mode === 'all';
+		filter.public = mode === 'public' || mode === 'all';
+		filter.protected = mode === 'protected';
+		filter.mine = mode === 'mine';
+	}
+
+	async function load(nextOffset = filter.offset ?? 0) {
 		loading = true;
 		error = '';
-		offset = Math.max(0, nextOffset);
+		filter.offset = Math.max(0, nextOffset);
+
 		try {
-			items = await list(
-				{
-					of: ofFilter.trim() || undefined,
-					pp: tab === 'all',
-					p: tab === 'public',
-					pr: tab === 'protected',
-					mine: tab === 'mine',
-					limit,
-					offset
-				},
-				adminMode
-			);
+			items = await list(filter, admin);
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'failed to load list';
 			items = [];
@@ -46,7 +51,58 @@
 </script>
 
 <div class="mx-auto flex max-w-5xl flex-col gap-4 p-4 text-zinc-100">
-	<Upload bind:of={ofFilter} bind:pr={prUpload} admin={adminMode} onUploaded={() => load(0)} />
+	<Upload bind:filter {admin} {attempts} onUploaded={() => load(0)} />
+
+	<div
+		class="flex flex-wrap items-end gap-4 rounded-xl border border-zinc-800 bg-black p-3 text-xs"
+	>
+		<label class="inline-flex items-center gap-2 text-zinc-200">
+			<input
+				type="checkbox"
+				id="protected"
+				bind:checked={filter.protected}
+				onchange={() => {
+					filter.public = !filter.protected;
+					if (tab !== 'all' && tab !== 'mine') {
+						syncTabToFilter(filter.protected ? 'protected' : 'public');
+					}
+				}}
+			/>
+			<span>protected</span>
+		</label>
+
+		<label class="flex flex-col gap-1 text-zinc-300">
+			<span>owner (`of`)</span>
+			<input
+				type="text"
+				bind:value={filter.of}
+				onkeydown={(e) => {
+					if (e.key === 'Enter') void load(0);
+				}}
+				placeholder="optional owner"
+				class="w-64 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-zinc-100"
+			/>
+		</label>
+
+		<label class="flex flex-col gap-1 text-zinc-300">
+			<span>attempts</span>
+			<input
+				type="number"
+				min="1"
+				max="5"
+				bind:value={attempts}
+				class="w-20 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-zinc-100"
+			/>
+		</label>
+
+		<button
+			type="button"
+			onclick={() => void load(0)}
+			class="rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 hover:bg-zinc-700"
+		>
+			Apply
+		</button>
+	</div>
 
 	<div
 		class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 p-3 text-xs"
@@ -56,7 +112,7 @@
 				<button
 					type="button"
 					onclick={() => {
-						tab = mode;
+						syncTabToFilter(mode);
 						void load(0);
 					}}
 					class="rounded-md px-2.5 py-1 font-medium {tab === mode
@@ -70,7 +126,7 @@
 
 		<div class="flex flex-wrap items-center gap-2">
 			<label class="inline-flex items-center gap-1.5 text-zinc-300">
-				<input type="checkbox" bind:checked={adminMode} onchange={() => load(0)} />
+				<input type="checkbox" bind:checked={admin} onchange={() => void load(0)} />
 				<span>admin</span>
 			</label>
 			<label class="inline-flex items-center gap-1 text-zinc-300">
@@ -79,14 +135,14 @@
 					type="number"
 					min="1"
 					max="100"
-					bind:value={limit}
-					onchange={() => load(0)}
+					bind:value={filter.limit}
+					onchange={() => void load(0)}
 					class="w-16 rounded border border-zinc-700 bg-zinc-950 px-2 py-1"
 				/>
 			</label>
 			<button
 				type="button"
-				onclick={() => load(offset)}
+				onclick={() => void load(filter.offset ?? 0)}
 				class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 hover:bg-zinc-700"
 			>
 				Refresh
@@ -138,20 +194,20 @@
 	</div>
 
 	<div class="flex items-center justify-between text-xs text-zinc-300">
-		<span>offset: {offset} · size: {limit}</span>
+		<span>offset: {filter.offset ?? 0} · size: {filter.limit ?? 12}</span>
 		<div class="flex gap-2">
 			<button
 				type="button"
-				disabled={loading || offset === 0}
-				onclick={() => load(offset - limit)}
+				disabled={loading || (filter.offset ?? 0) === 0}
+				onclick={() => void load((filter.offset ?? 0) - (filter.limit ?? 12))}
 				class="rounded border border-zinc-700 bg-zinc-900 px-3 py-1 disabled:opacity-40"
 			>
 				Prev
 			</button>
 			<button
 				type="button"
-				disabled={loading || items.length < limit}
-				onclick={() => load(offset + limit)}
+				disabled={loading || items.length < (filter.limit ?? 12)}
+				onclick={() => void load((filter.offset ?? 0) + (filter.limit ?? 12))}
 				class="rounded border border-zinc-700 bg-zinc-900 px-3 py-1 disabled:opacity-40"
 			>
 				Next

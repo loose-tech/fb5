@@ -207,7 +207,7 @@ func main() {
 	serve.GET("/shop/verify", server.ShopVerifyH)
 
 	// file -> send -> saveFile; view states read metadata flags
-	serve.POST("/upload", server.UploadH)
+	serve.POST("/upload", server.FilterH, server.UploadH)
 	serve.GET("/view", server.FilterH, server.ViewH)
 	serve.GET("/list", server.FilterH, server.ListH)
 

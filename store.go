@@ -98,7 +98,7 @@ func (o *Order) I(db DB, ctx context.Context) error {
 	if id == "" {
 		id = uuid.NewString()
 	}
-	query := `INSERT INTO orders (id, price, commision) VALUES ($1, $2, $3)`
+	query := `INSERT INTO orders (id, sku, price, commision) VALUES ($1, , $2, $3, $4)`
 	_, err := db.ExecContext(ctx, query, id, o.Price, o.Commision)
 	if err != nil {
 		return err

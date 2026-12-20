@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { isImage, upload, type Metadata } from '#lib/upload.ts';
+	import { isImage, upload, type Filter, type Metadata } from '#lib/upload.ts';
 
 	type DraftFile = {
 		id: string;
@@ -9,18 +9,14 @@
 	};
 
 	let {
-		of = $bindable(''),
-		pr = $bindable(false),
-		mine = false,
+		filter = $bindable<Filter>({ public: true, protected: false }),
 		admin = false,
-		maxAttempts = 3,
+		attempts = 1,
 		onUploaded
 	}: {
-		of?: string;
-		pr?: boolean;
-		mine?: boolean;
+		filter?: Filter;
 		admin?: boolean;
-		maxAttempts?: number;
+		attempts?: number;
 		onUploaded?: (items: Metadata[]) => void | Promise<void>;
 	} = $props();
 
@@ -61,13 +57,9 @@
 		try {
 			const created = await upload(
 				drafts.map((d) => d.file),
-				{
-					of: of.trim() || undefined,
-					pr,
-					mine,
-					admin,
-					maxAttempts
-				}
+				filter,
+				attempts,
+				{ admin }
 			);
 			clearDrafts();
 			await onUploaded?.(created);
@@ -161,18 +153,11 @@
 	<div
 		class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-xs"
 	>
-		<div class="flex flex-wrap items-center gap-2">
-			<input
-				type="text"
-				bind:value={of}
-				placeholder="owner / of (optional)"
-				class="w-52 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 placeholder:text-zinc-500"
-			/>
-			<label class="inline-flex items-center gap-1.5 text-zinc-300">
-				<input type="checkbox" bind:checked={pr} class="accent-sky-500" />
-				<span>protected (pr)</span>
-			</label>
-		</div>
+		<span class="font-mono text-zinc-400">
+			{filter.protected ? 'protected (pr=1)' : 'public (p=1)'}
+			{filter.of ? ` · of=${filter.of}` : ''}
+			{filter.mine ? ' · mine=1' : ''}
+		</span>
 
 		<div class="flex items-center gap-2">
 			{#if drafts.length > 0}

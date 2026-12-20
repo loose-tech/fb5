@@ -1,21 +1,37 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import Button from '#lib/cmp/button.svelte';
 	import Input from '#cmp/input.svelte';
-	import { uploadPhotos, type ProductUpdateBody } from '#lib/products.ts';
+	import { cardUrl, isImage, upload, type Metadata } from '#lib/upload.ts';
+	import type { ProductUpdateBody } from '#lib/products.ts';
+
+	type DraftPhoto = {
+		id: string;
+		file: File;
+		preview: string;
+	};
 
 	let {
 		form = $bindable(),
 		prefix,
 		productId,
-		showMedia = true
+		showMedia = true,
+		protectedUpload = $bindable(false),
+		adminUpload = false,
+		onMediaUploaded
 	}: {
 		form: Pick<ProductUpdateBody, 'sku' | 'name' | 'description' | 'price' | 'commission'> &
 			Partial<Pick<ProductUpdateBody, 'variants' | 'photos'>>;
 		prefix: string;
 		productId?: string;
 		showMedia?: boolean;
+		protectedUpload?: boolean;
+		adminUpload?: boolean;
+		onMediaUploaded?: (items: Metadata[]) => void | Promise<void>;
 	} = $props();
 
+	let fileInput = $state<HTMLInputElement | null>(null);
+	let drafts = $state<DraftPhoto[]>([]);
 	let media = $state({
 		variantInput: '',
 		dragging: false,
@@ -42,33 +58,68 @@
 		form.photos = (form.photos ?? []).filter((item) => item !== photo);
 	}
 
-	async function handleFiles(fileList: FileList | File[]) {
+	function queueFiles(fileList: FileList | File[] | null) {
+		if (!fileList) return;
 		const incoming = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
 		if (!incoming.length) return;
 
+		const next: DraftPhoto[] = incoming.map((file) => ({
+			id: crypto.randomUUID(),
+			file,
+			preview: URL.createObjectURL(file)
+		}));
+		drafts = [...drafts, ...next];
+	}
+
+	function removeDraft(id: string) {
+		const found = drafts.find((d) => d.id === id);
+		if (found) URL.revokeObjectURL(found.preview);
+		drafts = drafts.filter((d) => d.id !== id);
+	}
+
+	function clearDrafts() {
+		for (const d of drafts) URL.revokeObjectURL(d.preview);
+		drafts = [];
+	}
+
+	async function uploadQueued() {
+		if (!drafts.length || media.uploading) return;
 		media.error = '';
 		media.uploading = true;
-		const { res, previews } = await uploadPhotos(productId ?? 'draft', incoming);
-		media.uploading = false;
 
-		if (!res.success && res.status !== 0) {
-			media.error = res.error ?? `Upload failed (${res.status})`;
+		try {
+			const created = await upload(
+				drafts.map((d) => d.file),
+				{
+					of: productId?.trim() || undefined,
+					pr: protectedUpload,
+					admin: adminUpload
+				}
+			);
+			const urls = created.map((m) => cardUrl(m));
+			form.photos = Array.from(new Set([...(form.photos ?? []), ...urls]));
+			clearDrafts();
+			await onMediaUploaded?.(created);
+		} catch (err) {
+			media.error = err instanceof Error ? err.message : 'Upload failed';
+		} finally {
+			media.uploading = false;
 		}
-		form.photos = [...(form.photos ?? []), ...previews];
 	}
 
 	function onDrop(e: DragEvent) {
 		e.preventDefault();
 		media.dragging = false;
-		if (e.dataTransfer?.files) void handleFiles(e.dataTransfer.files);
+		queueFiles(e.dataTransfer?.files ?? null);
 	}
 
 	function onFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		if (!input.files) return;
-		void handleFiles(input.files);
+		queueFiles(input.files);
 		input.value = '';
 	}
+
+	onDestroy(clearDrafts);
 </script>
 
 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -122,10 +173,26 @@
 		</div>
 
 		<div class="flex flex-col gap-2">
-			<p class="text-sm font-medium">Photos</p>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<p class="text-sm font-medium">Photos</p>
+				<div class="flex items-center gap-3 text-xs text-zinc-300">
+					<label class="inline-flex items-center gap-1.5">
+						<input type="checkbox" bind:checked={protectedUpload} class="accent-sky-500" />
+						<span>protected (pr)</span>
+					</label>
+					{#if drafts.length > 0}
+						<Button type="button" onclick={clearDrafts} disabled={media.uploading}>Clear</Button>
+						<Button type="button" onclick={uploadQueued} disabled={media.uploading}>
+							{media.uploading ? 'Uploading...' : `Upload (${drafts.length})`}
+						</Button>
+					{/if}
+				</div>
+			</div>
+
 			{#if media.error}
 				<p class="text-xs text-red-400">{media.error}</p>
 			{/if}
+
 			<div
 				role="region"
 				aria-label="Photo dropzone"
@@ -135,27 +202,70 @@
 				}}
 				ondragleave={() => (media.dragging = false)}
 				ondrop={onDrop}
-				class={`flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-5 text-center text-xs ${
-					media.dragging ? 'border-zinc-300 bg-zinc-800/80' : 'border-zinc-700 bg-zinc-950/60'
+				class={`rounded-lg border border-dashed p-4 text-xs transition ${
+					media.dragging ? 'border-sky-400 bg-sky-500/10' : 'border-zinc-700 bg-zinc-950/60'
 				}`}
 			>
-				<p class="text-zinc-300">
-					{media.uploading ? 'Uploading...' : 'Drag & drop photos here, or pick files'}
-				</p>
 				<input
+					bind:this={fileInput}
 					type="file"
 					accept="image/*"
 					multiple
 					onchange={onFileChange}
-					class="text-xs text-zinc-400"
+					class="hidden"
 				/>
+
+				{#if drafts.length === 0}
+					<div class="flex flex-col items-center justify-center gap-2 py-3 text-center">
+						<p class="text-zinc-300">Drag &amp; drop photos here, or browse</p>
+						<Button type="button" onclick={() => fileInput?.click()}>Browse files</Button>
+					</div>
+				{:else}
+					<div class="flex flex-wrap items-center gap-2.5">
+						{#each drafts as d (d.id)}
+							<div
+								class="relative h-20 w-20 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900"
+							>
+								<img src={d.preview} alt={d.file.name} class="h-full w-full object-cover" />
+								<button
+									type="button"
+									aria-label={`Remove ${d.file.name}`}
+									onclick={() => removeDraft(d.id)}
+									class="absolute top-1 right-1 rounded bg-black/75 px-1.5 py-0.5 text-[11px] text-white"
+								>
+									×
+								</button>
+							</div>
+						{/each}
+						<button
+							type="button"
+							aria-label="Add more photos"
+							onclick={() => fileInput?.click()}
+							class="flex h-20 w-20 items-center justify-center rounded-lg border border-dashed border-zinc-600 bg-zinc-900 text-2xl text-zinc-300 hover:border-sky-400 hover:text-sky-300"
+						>
+							+
+						</button>
+					</div>
+				{/if}
 			</div>
 
 			{#if (form.photos?.length ?? 0) > 0}
 				<div class="grid grid-cols-4 gap-2 pt-2">
 					{#each form.photos ?? [] as src (src)}
 						<div class="group relative">
-							<img {src} alt="Product photo" class="h-20 w-full rounded object-cover" />
+							{#if isImage(src
+									.split('?')[0]
+									.slice(src
+											.split('?')[0]
+											.lastIndexOf('.'))) || src.startsWith('blob:') || src.includes('/view?')}
+								<img {src} alt="Product photo" class="h-20 w-full rounded object-cover" />
+							{:else}
+								<div
+									class="flex h-20 w-full items-center justify-center rounded bg-zinc-800 text-xs text-zinc-300"
+								>
+									file
+								</div>
+							{/if}
 							<button
 								type="button"
 								aria-label="Remove photo"

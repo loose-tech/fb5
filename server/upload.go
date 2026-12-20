@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"strconv"
@@ -157,6 +158,7 @@ func UploadH(ctx *gin.Context) {
 				SizeBytes: fh.Size,
 				MIME:      fh.Header.Get("Content-Type"),
 			})
+			slog.Info("protected", "pr", filter.Protected, "Meta", meta.Protected)
 			if endError == nil {
 				break
 			}

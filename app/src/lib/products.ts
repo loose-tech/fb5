@@ -1,10 +1,11 @@
 import { get, post } from '#lib/api.ts';
+import { list, type Metadata } from './upload';
 
-export type PaymentStatus = 'pending' | 'approved' | 'canceled';
+export type Pay = 'pending' | 'approved' | 'canceled';
 
 export interface Product {
-	sku: string;
 	id: string;
+	sku: string;
 	name: string;
 	description: string | null;
 	price: string;
@@ -15,52 +16,10 @@ export interface Product {
 	up: string | Date | null;
 }
 
-export interface ProductDisplay extends Product {
-	priceStr: string;
-	sold: number;
-}
-
-export interface ProductBasic {
-	sku: string;
-	name: string;
-	description: string;
-	price: string;
-	commission: number;
-	p2?: string
-}
-
-export interface ProductMediaDraft {
-	variants: string[];
-	variantInput: string;
-	files: File[];
-	previews: string[];
-	uploadedKeys: string[];
-}
-
-export interface ProductWizardState {
-	step: 'basic' | 'media' | 'done';
-	basic: ProductBasic;
-	createdId: string;
-	media: ProductMediaDraft;
-	saving: boolean;
-	error: string;
-}
-
-export interface ProductUpdateBody {
-	id: string;
-	sku: string;
-	name: string;
-	description: string | null;
-	price: string;
-	commission: number;
-	variants: string[];
-	photos: string[];
-}
-
-export const INITIAL_PRODUCTS: readonly Product[] = [
+export const INIT: readonly Product[] = [
 	{
-		sku: 'SKU-SHIRT-001',
 		id: 'prod-101',
+		sku: 'SKU-SHIRT-001',
 		name: 'Heavyweight Box Tee',
 		description: '280gsm combed cotton',
 		price: '850.0000',
@@ -71,8 +30,8 @@ export const INITIAL_PRODUCTS: readonly Product[] = [
 		up: null
 	},
 	{
-		sku: 'SKU-BAG-002',
 		id: 'prod-102',
+		sku: 'SKU-BAG-002',
 		name: 'Canvas Messenger Bag',
 		description: 'Water-resistant daily carry',
 		price: '1650.0000',
@@ -81,108 +40,78 @@ export const INITIAL_PRODUCTS: readonly Product[] = [
 		photos: [],
 		crt: '2026-12-03T10:30:00.000Z',
 		up: '2026-12-10T14:15:00.000Z'
-	},
-	{
-		sku: 'SKU-CAP-003',
-		id: 'prod-103',
-		name: 'Corduroy Dad Cap',
-		description: 'Adjustable strap',
-		price: '520.0000',
-		commission: 10,
-		variants: ['Black', 'Sand'],
-		photos: [],
-		crt: '2026-12-05T12:00:00.000Z',
-		up: null
 	}
 ];
 
-export function cloneInitialProducts(): Product[] {
-	return INITIAL_PRODUCTS.map((p) => ({
-		...p,
-		variants: [...p.variants],
-		photos: [...(p.photos ?? [])]
-	}));
-}
+export const blank = (): Product => ({
+	id: '',
+	sku: '',
+	name: '',
+	description: '',
+	price: '',
+	commission: 0,
+	variants: [],
+	photos: [],
+	crt: '',
+	up: null
+});
 
-export function createWizardState(): ProductWizardState {
+export const clone = (p: Product): Product => ({
+	...p,
+	variants: [...p.variants],
+	photos: [...(p.photos ?? [])]
+});
+
+export function norm(raw: Partial<Product> & { p2?: string }): Product {
 	return {
-		step: 'basic',
-		basic: {
-			sku: '',
-			name: '',
-			description: '',
-			price: '',
-			commission: 0
-		},
-		createdId: '',
-		media: {
-			variants: [],
-			variantInput: '',
-			files: [],
-			previews: [],
-			uploadedKeys: []
-		},
-		saving: false,
-		error: ''
+		id: raw.id ?? '',
+		sku: raw.sku ?? '',
+		name: raw.name ?? '',
+		description: raw.description ?? null,
+		price: String(raw.price ?? raw.p2 ?? '0'),
+		commission: Number(raw.commission ?? 0),
+		variants: Array.isArray(raw.variants) ? raw.variants : [],
+		photos: Array.isArray(raw.photos) ? raw.photos : [],
+		crt: raw.crt ?? new Date().toISOString(),
+		up: raw.up ?? null
 	};
 }
 
-export function toEditBody(p: Product): ProductUpdateBody {
-	return {
+export async function loadAll(admin = true): Promise<Product[]> {
+	const res = await get<Product[] | { items?: Product[] }>('/products', undefined, admin);
+	if (!res.success) throw new Error(res.error ?? `Load failed (${res.status})`);
+	const rows = Array.isArray(res.data) ? res.data : (res.data?.items ?? []);
+	return rows.map(norm);
+}
+
+export function createRow(p: Product) {
+	const sku = p.sku.trim() || `SKU-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+	const body = {
+		sku,
+		name: p.name.trim(),
+		description: (p.description ?? '').trim(),
+		price: p.price.trim(),
+		p2: p.price.trim(),
+		commission: Number(p.commission) || 0
+	};
+	return post<Product, typeof body>('/products/new', body, true).then((res) => ({ res, body }));
+}
+
+export function saveRow(p: Product) {
+	const body = {
 		id: p.id,
-		sku: p.sku,
-		name: p.name,
-		description: p.description ?? '',
-		price: p.price,
-		commission: p.commission,
+		sku: p.sku.trim(),
+		name: p.name.trim(),
+		description: (p.description ?? '').trim() || null,
+		price: p.price.trim(),
+		commission: Number(p.commission) || 0,
 		variants: [...p.variants],
 		photos: [...(p.photos ?? [])]
 	};
+	return post<Product, typeof body>('/products/update', body, true);
 }
 
-export function createProductBasic(basic: ProductBasic) {
-	const payload: ProductBasic = {
-		sku: basic.sku.trim() || `SKU-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
-		name: basic.name.trim(),
-		description: basic.description.trim(),
-		price: basic.price.trim(),
-		p2: basic.price.trim(),
-		commission: Number(basic.commission) || 0
-	};
-	return post<Product, ProductBasic>('/products/new', payload, true).then((res) => ({
-		res,
-		payload
-	}));
-}
-
-export function updateProduct(body: ProductUpdateBody) {
-	return post<Product, ProductUpdateBody>('/products/update', body, true);
-}
-
-export async function uploadPhotos(productId: string, files: File[]) {
-	// Presign / metadata POST using your signed admin client; swap URL/body to match backend
-	const meta = files.map((f) => ({
-		name: f.name,
-		type: f.type,
-		size: f.size,
-		productId
-	}));
-	const res = await post<{ keys?: string[]; urls?: string[] }, { productId: string; files: typeof meta }>(
-		'/products/media',
-		{ productId, files: meta },
-		true
-	);
-	const fallbackPreviews = files.map((f) => URL.createObjectURL(f));
-	return {
-		res,
-		keys: res.data?.keys ?? fallbackPreviews,
-		previews: res.data?.urls ?? fallbackPreviews
-	};
-}
-
-export function fetchProducts(offset = 0, limit = 20) {
-	return get<{ items: ProductDisplay[]; offset: number; count: number }>('/products', {
-		offset,
-		limit
-	} as any);
+export function loadMedia(id: string, admin = false): Promise<Metadata[]> {
+	if (!id) return Promise.resolve([]);
+	return list({ of: id, all: true, limit: 50 }, admin);
 }

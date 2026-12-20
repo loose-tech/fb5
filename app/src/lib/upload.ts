@@ -1,9 +1,17 @@
 import { resolveAdmin } from './admin';
 import { buildUrl, get, sUrl, type QueryParams } from './api';
 
-export type ParentRef = {
-	type: string;
-	index: number;
+export type OwnerRef = string | Record<string, unknown>;
+
+export type Filter = {
+	protected?: boolean;
+	public?: boolean;
+	all?: boolean; // maps to pp=1 in FilterH
+	mine?: boolean;
+	user?: string;
+	of?: string;
+	offset?: number;
+	limit?: number;
 };
 
 export type Metadata = {
@@ -16,23 +24,13 @@ export type Metadata = {
 	blob: string;
 	protected: boolean;
 	user?: string;
-	owner?: ParentRef | string;
+	owner?: OwnerRef;
 	url?: string;
-};
-
-export type ListQuery = {
-	of?: string;
-	pp?: boolean;
-	p?: boolean;
-	pr?: boolean;
-	mine?: boolean;
-	limit?: number;
-	offset?: number;
 };
 
 export type ListResponse = {
 	items?: Metadata[];
-	filter?: Record<string, unknown>;
+	filter?: Filter;
 };
 
 export type UploadResponse = {
@@ -41,11 +39,7 @@ export type UploadResponse = {
 };
 
 export type UploadOptions = {
-	of?: string;
-	pr?: boolean;
-	mine?: boolean;
 	admin?: boolean;
-	maxAttempts?: number;
 };
 
 export const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
@@ -58,20 +52,39 @@ export function cardUrl(item: Pick<Metadata, 'id' | 'url'>): string {
 	return item.url || view(item.id);
 }
 
-export function isImage(ext: string): boolean {
-	return IMG_EXTS.has((ext || '').toLowerCase());
+
+/**
+ * Encodes Filter into the exact query params expected by Gin's FilterH:
+ * - all -> pp=1 (Public=true, Protected=true)
+ * - otherwise -> p=1 (Public) and/or pr=1 (Protected)
+ * - mine -> mine=1 (requires session cookie)
+ * - of, limit, offset
+ */
+function filterToParams(filter: Filter = {}): QueryParams {
+	const params: QueryParams = {};
+
+	if (filter.of?.trim()) params.of = filter.of.trim();
+	if (filter.mine) params.mine = '1';
+
+	if (filter.all) {
+		params.pp = '1';
+	} else {
+		if (filter.public) params.p = '1';
+		if (filter.protected) params.pr = '1';
+	}
+
+	if (typeof filter.limit === 'number') params.limit = filter.limit;
+	if (typeof filter.offset === 'number') params.offset = filter.offset;
+
+	return params;
 }
 
-export async function list(query: ListQuery = {}, admin = false): Promise<Metadata[]> {
-	const params: QueryParams = {
-		limit: query.limit ?? 24,
-		offset: query.offset ?? 0
-	};
-	if (query.of) params.of = query.of;
-	if (query.pp) params.pp = '1';
-	if (query.p) params.p = '1';
-	if (query.pr) params.pr = '1';
-	if (query.mine) params.mine = '1';
+export async function list(filter: Filter = {}, admin = false): Promise<Metadata[]> {
+	const params = filterToParams({
+		limit: 24,
+		offset: 0,
+		...filter
+	});
 
 	const res = await get<ListResponse, QueryParams>('/list', params, admin);
 	if (!res.success) {
@@ -82,6 +95,8 @@ export async function list(query: ListQuery = {}, admin = false): Promise<Metada
 
 export async function upload(
 	files: FileList | File[],
+	conf: Filter = {},
+	attempts = 1,
 	opts: UploadOptions = {}
 ): Promise<Metadata[]> {
 	const listFiles = Array.from(files);
@@ -92,14 +107,17 @@ export async function upload(
 		form.append('files', file, file.name);
 	}
 
-	const maxAttempts = opts.maxAttempts ?? 3;
+	// Default to public when neither protected nor all is explicitly requested.
+	const effectiveConf: Filter = {
+		...conf,
+		public: conf.all ? true : conf.public ?? !conf.protected
+	};
+
+	const maxAttempts = Math.max(1, attempts);
 	let lastErr: unknown;
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-		const params: QueryParams = {};
-		if (opts.of) params.of = opts.of;
-		if (opts.pr) params.pr = '1';
-		if (opts.mine) params.mine = '1';
+		const params = filterToParams(effectiveConf);
 
 		if (opts.admin) {
 			const sig = await resolveAdmin();
@@ -139,4 +157,10 @@ export async function upload(
 	}
 
 	throw lastErr instanceof Error ? lastErr : new Error('upload failed');
+}
+
+export function isImage(ext: string): boolean {
+	const normalized = (ext || '').toLowerCase();
+	const withDot = normalized.startsWith('.') ? normalized : `.${normalized}`;
+	return IMG_EXTS.has(withDot);
 }
