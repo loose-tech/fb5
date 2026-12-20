@@ -29,31 +29,32 @@ func initStorage() *fb5.MinioStore {
 	if endpoint == "" {
 		return nil
 	}
+	if fb5.BUCKETNAME == "" {
+		log.Printf("s3: BUCKET_NAME is empty")
+		return nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	store, err := fb5.NewMinioStore(endpoint,
+	store, err := fb5.NewMinioStore(
+		endpoint,
 		os.Getenv("S3_ACCESS_KEY"),
 		os.Getenv("S3_SECRET_KEY"),
-		false,
+		os.Getenv("S3_SECURE") == "true",
 	)
 	if err != nil {
 		log.Printf("s3: %v", err)
 		return nil
 	}
 
-	quarantine := fb5.EnvOr("S3_QUARANTINE_BUCKET", "quarantine")
-	clean := fb5.EnvOr("S3_CLEAN_BUCKET", "clean-cdn")
-
-	for _, b := range []string{quarantine, clean} {
-		if err := store.EnsureBucket(ctx, b); err != nil {
-			log.Printf("s3: %v", err)
-			return nil
-		}
+	if err := store.EnsureBucket(ctx, fb5.BUCKETNAME); err != nil {
+		log.Printf("s3: %v", err)
+		return nil
 	}
 
-	publicRead := fmt.Sprintf(`{
+	if os.Getenv("S3_PUBLIC_READ") == "true" {
+		publicRead := fmt.Sprintf(`{
   "Version": "2012-10-17",
   "Statement": [
     {
@@ -63,13 +64,14 @@ func initStorage() *fb5.MinioStore {
       "Resource": ["arn:aws:s3:::%s/*"]
     }
   ]
-}`, clean)
-	if err := store.SetBucketPolicy(ctx, clean, publicRead); err != nil {
-		log.Printf("s3: %v", err)
-		return nil
+}`, fb5.BUCKETNAME)
+		if err := store.SetBucketPolicy(ctx, fb5.BUCKETNAME, publicRead); err != nil {
+			log.Printf("s3: %v", err)
+			return nil
+		}
 	}
 
-	log.Printf("s3: buckets ready (%s private, %s public CDN)", quarantine, clean)
+	log.Printf("s3: bucket ready (%s)", fb5.BUCKETNAME)
 	return store
 }
 
@@ -125,7 +127,6 @@ func init() {
 }
 func main() {
 	store := initStorage()
-
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "5000"
@@ -158,9 +159,8 @@ func main() {
 	}
 	cancel()
 
-	repo := fb5.NewSQLRepo(db)
 	if store != nil {
-		fb5.Init(repo, store, rdb)
+		fb5.SetStore(store)
 	}
 
 	// own auth: core (password+google) / shop (magic) / admin (ed25519)
@@ -207,8 +207,9 @@ func main() {
 	serve.GET("/shop/verify", server.ShopVerifyH)
 
 	// file -> send -> saveFile; view states read metadata flags
-	serve.POST("/upload", server.AuthH, server.UploadH())
-	serve.GET("/view", server.AuthH, server.ViewH())
+	serve.POST("/upload", server.UploadH)
+	serve.GET("/view", server.FilterH, server.ViewH)
+	serve.GET("/list", server.FilterH, server.ListH)
 
 	group := serve.Group("/account")
 	group.POST("/invite", server.InvitedH)

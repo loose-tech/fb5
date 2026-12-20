@@ -3,190 +3,251 @@ package fb5_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
+	"encoding/base64"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/loose-tech/fb5"
-	"github.com/loose-tech/fb5/server"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type stubStore struct {
-	putFn func(ctx context.Context, bucket, key, contentType string, body io.Reader, size int64) error
-}
-
-func (s *stubStore) Put(ctx context.Context, bucket, key, contentType string, body io.Reader, size int64) error {
-	if s.putFn != nil {
-		return s.putFn(ctx, bucket, key, contentType, body, size)
+var validPNG = func() []byte {
+	raw, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	if err != nil {
+		panic(err)
 	}
-	return nil
+	return raw
+}()
+
+type vaultTestDeps struct {
+	ctx   context.Context
+	db    fb5.DB
+	rdb   redis.Cmdable
+	store *fb5.MinioStore
 }
 
-func (s *stubStore) PresignPut(_ context.Context, _, _, _ string, _ int64, _ time.Duration) (string, error) {
-	return "", nil
-}
-
-func (s *stubStore) PresignGet(_ context.Context, bucket, key, _ string, _ time.Duration) (string, error) {
-	return "https://example.test/" + bucket + "/" + key + "?X-Amz-Signature=stub", nil
-}
-
-func (s *stubStore) Open(_ context.Context, _, _ string) (io.ReadCloser, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (s *stubStore) Copy(_ context.Context, _, _, _, _ string) error {
-	return nil
-}
-
-func (s *stubStore) Delete(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func initTestVault(t *testing.T, repo *memRepo, store fb5.ObjectStore) {
+func setupVaultTestDeps(t *testing.T) vaultTestDeps {
 	t.Helper()
-	fb5.Init(repo, store, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	sqlDB, err := fb5.OpenDB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	rdb, err := fb5.OpenRedis()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	store, err := fb5.ConnectS3(fb5.PRODUCTION)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureBucket(ctx, fb5.BUCKETNAME))
+
+	fb5.SetDB(sqlDB)
+	fb5.SetRDB(rdb)
+	fb5.SetStore(store)
+	t.Cleanup(func() { fb5.SetStore(nil) })
+
+	return vaultTestDeps{ctx: ctx, db: sqlDB, rdb: rdb, store: store}
+}
+
+func registerCleanup(t *testing.T, deps vaultTestDeps, id, blob string) {
+	t.Helper()
 	t.Cleanup(func() {
-		// fb5.Reset() // or fb5.Init(nil, nil, nil) if Init is allowed to clear globals
+		if id != "" {
+			_, _ = deps.db.ExecContext(deps.ctx, `DELETE FROM files WHERE id = $1`, id)
+		}
+		if blob != "" {
+			_ = deps.store.Delete(deps.ctx, fb5.BUCKETNAME, blob)
+		}
 	})
 }
 
-func performUploadRequest(t *testing.T, userID string, target string, contentType string, body []byte) *httptest.ResponseRecorder {
-	t.Helper()
-	gin.SetMode(gin.TestMode)
+func TestUpload1(t *testing.T) {
+	deps := setupVaultTestDeps(t)
+	owner := uuid.NewString()
 
-	r := gin.New()
-	if userID != "" {
-		r.Use(func(c *gin.Context) {
-			c.Set("user_id", userID)
-			c.Next()
+	t.Run("validation edge cases", func(t *testing.T) {
+		cases := []struct {
+			name string
+			item fb5.UploadData
+		}{
+			{"nil body", fb5.UploadData{Metadata: fb5.Metadata{OriginalName: "empty.png", Owner: owner}, SizeBytes: 10, MIME: "image/png"}},
+			{"zero size", fb5.UploadData{Metadata: fb5.Metadata{OriginalName: "zero.png", Owner: owner}, Body: bytes.NewReader(validPNG), SizeBytes: 0, MIME: "image/png"}},
+			{"negative size", fb5.UploadData{Metadata: fb5.Metadata{OriginalName: "neg.png", Owner: owner}, Body: bytes.NewReader(validPNG), SizeBytes: -5, MIME: "image/png"}},
+			{"exceeds max size", fb5.UploadData{Metadata: fb5.Metadata{OriginalName: "huge.png", Owner: owner}, Body: bytes.NewReader(validPNG), SizeBytes: (20 << 20) + 1, MIME: "image/png"}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := fb5.Upload(deps.ctx, deps.db, deps.rdb, tc.item)
+				assert.ErrorIs(t, err, fb5.ErrInvalidPayload)
+			})
+		}
+	})
+
+	t.Run("uploads and mime fallback", func(t *testing.T) {
+		userA, userB := uuid.NewString(), uuid.NewString()
+		cases := []struct {
+			name     string
+			payload  []byte
+			mime     string
+			wantMIME string
+			meta     fb5.Metadata
+		}{
+			{"public png", validPNG, "image/png", "image/png", fb5.Metadata{OriginalName: "pub.png", Owner: owner, User: userA, Group: "group-1", Index: 0}},
+			{"protected pdf", []byte("%PDF-1.4\n"), "application/pdf", "application/pdf", fb5.Metadata{OriginalName: "priv.pdf", Owner: owner, User: userA, Group: "group-2", Index: 1, Protected: true}},
+			{"empty mime fallback", []byte("raw-bytes"), "", "application/octet-stream", fb5.Metadata{OriginalName: "raw.bin", Owner: owner, User: userB, Group: "group-3"}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				meta, err := fb5.Upload(deps.ctx, deps.db, deps.rdb, fb5.UploadData{
+					Metadata:  tc.meta,
+					Body:      bytes.NewReader(tc.payload),
+					SizeBytes: int64(len(tc.payload)),
+					MIME:      tc.mime,
+				})
+				require.NoError(t, err)
+				registerCleanup(t, deps, meta.Id, meta.Blob)
+
+				assert.Equal(t, tc.meta.Protected, meta.Protected)
+				assert.Equal(t, tc.meta.User, meta.User)
+				assert.Equal(t, tc.wantMIME, meta.MIME)
+			})
+		}
+	})
+
+	t.Run("missing store fails", func(t *testing.T) {
+		orig := deps.store
+		fb5.SetStore(nil)
+		t.Cleanup(func() { fb5.SetStore(orig) })
+
+		_, err := fb5.Upload(deps.ctx, deps.db, deps.rdb, fb5.UploadData{
+			Metadata:  fb5.Metadata{OriginalName: "no-store.png", Owner: owner},
+			Body:      bytes.NewReader(validPNG),
+			SizeBytes: int64(len(validPNG)),
+			MIME:      "image/png",
+		})
+		require.Error(t, err)
+	})
+}
+
+func TestUpload1MetadataInsert(t *testing.T) {
+	deps := setupVaultTestDeps(t)
+	owner, user := uuid.NewString(), uuid.NewString()
+
+	t.Run("inserts metadata and lists public", func(t *testing.T) {
+		m := fb5.Metadata{
+			OriginalName: "inserted.png",
+			Blob:         uuid.NewString() + ".png",
+			Ext:          ".png",
+			Owner:        owner,
+			User:         user,
+		}
+		require.NoError(t, m.I(deps.ctx, deps.db))
+		registerCleanup(t, deps, m.Id, m.Blob)
+
+		rows, err := fb5.List(deps.ctx, deps.db, fb5.Filter{Of: owner, Public: true})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "inserted.png", rows[0].OriginalName)
+		assert.Equal(t, user, rows[0].User)
+		assert.Equal(t, "application/octet-stream", rows[0].MIME)
+	})
+
+	t.Run("allows empty owner and user", func(t *testing.T) {
+		m := fb5.Metadata{
+			OriginalName: "anon.bin",
+			Blob:         uuid.NewString() + ".bin",
+			MIME:         "application/octet-stream",
+		}
+		require.NoError(t, m.I(deps.ctx, deps.db))
+		registerCleanup(t, deps, m.Id, m.Blob)
+	})
+}
+
+func TestUpload1List(t *testing.T) {
+	deps := setupVaultTestDeps(t)
+	owner := uuid.NewString()
+	userA, userB := uuid.NewString(), uuid.NewString()
+
+	seeds := []fb5.Metadata{
+		{OriginalName: "pub-a.png", Owner: owner, User: userA, Group: "pub", Index: 1},
+		{OriginalName: "priv-a.png", Owner: owner, User: userA, Group: "priv", Index: 2, Protected: true},
+		{OriginalName: "pub-b.png", Owner: owner, User: userB, Group: "pub-b", Index: 1},
+	}
+	for _, s := range seeds {
+		meta, err := fb5.Upload(deps.ctx, deps.db, deps.rdb, fb5.UploadData{
+			Metadata:  s,
+			Body:      bytes.NewReader(validPNG),
+			SizeBytes: int64(len(validPNG)),
+			MIME:      "image/png",
+		})
+		require.NoError(t, err)
+		registerCleanup(t, deps, meta.Id, meta.Blob)
+	}
+
+	cases := []struct {
+		name   string
+		filter fb5.Filter
+		want   int
+	}{
+		{"public only", fb5.Filter{Of: owner, Public: true}, 2},
+		{"protected only", fb5.Filter{Of: owner, Protected: true}, 1},
+		{"both", fb5.Filter{Of: owner, Public: true, Protected: true}, 3},
+		{"user and public", fb5.Filter{Of: owner, User: userA, Public: true}, 1},
+		{"pagination", fb5.Filter{Of: owner, Public: true, Protected: true, Limit: 1, Offset: 1}, 1},
+		{"unknown owner", fb5.Filter{Of: uuid.NewString(), Public: true, Protected: true}, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := fb5.List(deps.ctx, deps.db, tc.filter)
+			require.NoError(t, err)
+			assert.Len(t, rows, tc.want)
 		})
 	}
-	r.POST("/upload", server.UploadH())
-
-	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
-	req.Header.Set("Content-Type", contentType)
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	return rec
 }
 
-func TestUploadH(t *testing.T) {
-	t.Run("rejects unauthenticated request with 401", func(t *testing.T) {
-		repo := newMemRepo()
-		called := false
-		store := &stubStore{
-			putFn: func(_ context.Context, _, _, _ string, _ io.Reader, _ int64) error {
-				called = true
-				return nil
-			},
+func TestUpload1ViewLifecycle(t *testing.T) {
+	deps := setupVaultTestDeps(t)
+	owner, user := uuid.NewString(), uuid.NewString()
+
+	for _, protected := range []bool{false, true} {
+		meta, err := fb5.Upload(deps.ctx, deps.db, deps.rdb, fb5.UploadData{
+			Metadata:  fb5.Metadata{OriginalName: "lifecycle.png", Owner: owner, User: user, Protected: protected},
+			Body:      bytes.NewReader(validPNG),
+			SizeBytes: int64(len(validPNG)),
+			MIME:      "image/png",
+		})
+		require.NoError(t, err)
+		registerCleanup(t, deps, meta.Id, meta.Blob)
+	}
+
+	rows, err := fb5.List(deps.ctx, deps.db, fb5.Filter{Of: owner, Public: true, Protected: true})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+
+	for _, row := range rows {
+		viewed, err := fb5.View(deps.ctx, row)
+		require.NoError(t, err)
+		assert.Contains(t, viewed.URL, row.Blob)
+		assert.Contains(t, viewed.URL, "X-Amz-Signature")
+		if resp, err := http.Get(viewed.URL); err == nil {
+			_ = resp.Body.Close()
+			assert.Less(t, resp.StatusCode, 400)
 		}
-		initTestVault(t, repo, store)
+	}
 
-		rec := performUploadRequest(t, "", "/upload?name=photo.png", "image/png", []byte("bytes"))
-
-		assert.Equal(t, http.StatusUnauthorized, rec.Code)
-		assert.False(t, called, "expected store.Put not to be called when unauthorized")
-	})
-
-	t.Run("rejects missing name with 400", func(t *testing.T) {
-		repo := newMemRepo()
-		store := &stubStore{
-			putFn: func(_ context.Context, _, _, _ string, _ io.Reader, _ int64) error {
-				t.Fatal("store.Put should not be called without name")
-				return nil
-			},
-		}
-		initTestVault(t, repo, store)
-
-		rec := performUploadRequest(t, "user-1", "/upload", "image/png", []byte("bytes"))
-
-		assert.Equal(t, http.StatusBadRequest, rec.Code)
-	})
-
-	t.Run("returns 400 when vault rejects payload", func(t *testing.T) {
-		repo := newMemRepo()
-		initTestVault(t, repo, &stubStore{})
-
-		rec := performUploadRequest(t, "user-1", "/upload?name=bad.exe", "application/x-msdownload", []byte("MZ..."))
-
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
-	})
-
-	t.Run("returns 400 on unexpected store error", func(t *testing.T) {
-		repo := newMemRepo()
-		store := &stubStore{
-			putFn: func(_ context.Context, _, _, _ string, _ io.Reader, _ int64) error {
-				return context.DeadlineExceeded
-			},
-		}
-		initTestVault(t, repo, store)
-
-		rec := performUploadRequest(t, "user-1", "/upload?name=doc.pdf", "application/pdf", []byte("%PDF..."))
-
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
-	})
-
-	t.Run("default state is useronly when authenticated", func(t *testing.T) {
-		repo := newMemRepo()
-		initTestVault(t, repo, &stubStore{})
-
-		rec := performUploadRequest(t, "user-9", "/upload?name=x.png", "image/png", pngBytes)
-
-		require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
-		require.Len(t, repo.recs, 1)
-
-		for _, recItem := range repo.recs {
-			assert.Equal(t, fb5.StateUser, recItem.State)
-			assert.Equal(t, "user-9", recItem.OwnerID)
-			if assert.NotNil(t, recItem.UserID) {
-				assert.Equal(t, "user-9", *recItem.UserID)
-			}
-		}
-	})
-
-	t.Run("saves raw body and returns the upload result", func(t *testing.T) {
-		repo := newMemRepo()
-		var capturedBucket, capturedKey, capturedMIME string
-		var capturedSize int64
-		var capturedBody []byte
-
-		store := &stubStore{
-			putFn: func(_ context.Context, bucket, key, contentType string, body io.Reader, size int64) error {
-				capturedBucket = bucket
-				capturedKey = key
-				capturedMIME = contentType
-				capturedSize = size
-				var err error
-				capturedBody, err = io.ReadAll(body)
-				return err
-			},
-		}
-		initTestVault(t, repo, store)
-
-		rec := performUploadRequest(t, "user-42", "/upload?name=avatar.png&public=true&upload_id=up-42", "image/png", pngBytes)
-
-		require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
-		assert.Equal(t, "quarantine", capturedBucket)
-		assert.NotEmpty(t, capturedKey)
-		assert.Equal(t, "image/png", capturedMIME)
-		assert.Equal(t, int64(len(pngBytes)), capturedSize)
-		assert.Equal(t, pngBytes, capturedBody)
-
-		var payload fb5.UploadResult
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
-		assert.Equal(t, "up-42", payload.UploadID)
-		if assert.NotNil(t, payload.View) {
-			assert.NotEmpty(t, payload.View.FileID)
-			assert.True(t, len(payload.View.URL) > 0)
-			assert.Contains(t, payload.View.URL, "http://localhost:9008/cdn/")
-		}
-	})
+	orig := deps.store
+	fb5.SetStore(nil)
+	t.Cleanup(func() { fb5.SetStore(orig) })
+	_, err = fb5.View(deps.ctx, rows[0])
+	require.Error(t, err)
 }

@@ -54,15 +54,16 @@ var migrations = []string{
 	// upload metadata — name/ext/uploaded date live here; blob = object_key
 	`CREATE TABLE IF NOT EXISTS files (
 		id UUID PRIMARY KEY,
-		owner_id TEXT NOT NULL,
-		user_id TEXT NULL,
-		display_name TEXT NOT NULL,
-		object_key TEXT NOT NULL,
+		owner UUID,
+		g TEXT,
+		"index" BIGINT NOT NULL DEFAULT 0,
+		userid UUID,
+		name TEXT NOT NULL,
+		"blob" TEXT NOT NULL,
 		ext TEXT NOT NULL DEFAULT '',
-		mime_type TEXT NOT NULL,
-		status TEXT NOT NULL DEFAULT 'pending',
+		mime TEXT NOT NULL,
 		reason TEXT NOT NULL DEFAULT '',
-		state TEXT NOT NULL DEFAULT 'protected',
+		protected BOOL NOT NULL DEFAULT false,
 		crt TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	// S3 object tracking — every bucket put lands a row here so routine

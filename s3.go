@@ -1,14 +1,13 @@
 package fb5
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +15,8 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
+
+var BUCKETNAME = os.Getenv("BUCKET_NAME")
 
 type MinioStore struct {
 	client *minio.Client
@@ -30,6 +31,15 @@ func NewMinioStore(endpoint, accessKey, secretKey string, secure bool) (*MinioSt
 		return nil, fmt.Errorf("minio client: %w", err)
 	}
 	return &MinioStore{client: client}, nil
+}
+
+func ConnectS3(secure bool) (*MinioStore, error) {
+	return NewMinioStore(
+		os.Getenv("S3_ENDPOINT"),
+		os.Getenv("S3_ACCESS_KEY"),
+		os.Getenv("S3_SECRET_KEY"),
+		secure,
+	)
 }
 
 func (m *MinioStore) EnsureBucket(ctx context.Context, bucket string) error {
@@ -114,97 +124,6 @@ func (m *MinioStore) Delete(ctx context.Context, bucket, key string) error {
 
 // uploadDataOnce runs sniff -> quarantine put -> pending metadata -> finalize (clean/insecure)
 // against the current Metadata + GlobalInfo + UploadData contract.
-func uploadDataOnce(ctx context.Context, global GlobalInfo, item UploadData) (Metadata, error) {
-	if err := ensureReady(); err != nil {
-		return Metadata{}, err
-	}
-	if item.Body == nil || item.SizeBytes <= 0 {
-		return Metadata{}, ErrInvalidPayload
-	}
-	if maxSizeBytes > 0 && item.SizeBytes > maxSizeBytes {
-		return Metadata{}, fmt.Errorf("%w: %d bytes exceeds max %d", ErrInvalidPayload, item.SizeBytes, maxSizeBytes)
-	}
-
-	meta := normalizeMeta(global, item.Meta)
-	if meta.Id == "" {
-		meta.Id = randHex(16)
-	}
-
-	mime := item.MIME
-	if mime == "" {
-		mime = "application/octet-stream"
-	}
-	ext := fileExt(meta.OriginalName, mime)
-	if meta.Ext == "" {
-		meta.Ext = ext
-	}
-	if meta.Blob == "" {
-		meta.Blob = randHex(16) + meta.Ext
-	}
-
-	// 1. sniff magic bytes before saving
-	header := make([]byte, 512)
-	n, _ := io.ReadFull(item.Body, header)
-	if n == 0 {
-		return meta, ErrInvalidPayload
-	}
-	detected := http.DetectContentType(header[:n])
-
-	// 2. save to quarantine bucket first
-	full := io.MultiReader(bytes.NewReader(header[:n]), item.Body)
-	if err := vaultStore.Put(ctx, quarantineBucket, meta.Blob, mime, full, item.SizeBytes); err != nil {
-		return meta, err
-	}
-	if t, ok := vaultRepo.(interface {
-		TrackObject(ctx context.Context, bucket, key string, size int64) error
-	}); ok {
-		_ = t.TrackObject(ctx, quarantineBucket, meta.Blob, item.SizeBytes)
-	}
-
-	// 3. create metadata (pending)
-	state := StatePublic
-	if meta.User != nil && *meta.User != "" {
-		state = StateUser
-	} else if meta.Protected {
-		state = StateProtected
-	}
-
-	rec := FileRecord{
-		ID:           meta.Id,
-		OwnerID:      meta.Owner,
-		UserID:       meta.User,
-		DisplayName:  meta.OriginalName,
-		ObjectKey:    meta.Blob,
-		Ext:          meta.Ext,
-		MIMEType:     mime,
-		Status:       StatusPending,
-		State:        state,
-		UploadedDate: meta.Crt,
-	}
-	if err := vaultRepo.Create(ctx, rec); err != nil {
-		_ = vaultStore.Delete(ctx, quarantineBucket, meta.Blob)
-		return meta, fmt.Errorf("create file record: %w", err)
-	}
-
-	// 4. finalize: block unsafe magic bytes, keep in quarantine
-	if !isAllowedMIME(detected) {
-		reason := fmt.Sprintf("blocked unsafe content type: %s", detected)
-		_ = vaultRepo.UpdateStatus(ctx, meta.Id, StatusInsecure, reason)
-		return meta, ErrFileInsecure
-	}
-
-	// 5. promote clean object to CDN bucket & remove from quarantine
-	if err := vaultStore.Copy(ctx, quarantineBucket, meta.Blob, cleanBucket, meta.Blob); err != nil {
-		return meta, err
-	}
-	_ = vaultStore.Delete(ctx, quarantineBucket, meta.Blob)
-	_ = vaultRepo.UpdateStatus(ctx, meta.Id, StatusClean, "")
-
-	if state == StatePublic {
-		meta.URL = publicCDNURL(meta.Blob)
-	}
-	return meta, nil
-}
 
 func fileExt(name, mime string) string {
 	if e := strings.ToLower(filepath.Ext(name)); e != "" && len(e) <= 10 {
