@@ -106,21 +106,33 @@ cmd="${1:-}"
 case "$cmd" in
 	app)
 		shift 
-		cd app && pnpm dev --host 0.0.0.0
+		cd app && pnpm dev 
 		;;
 	run)
 		shift 
-		# -n: works without a tty (inside containers too)
-		if have_docker; then
-			ensure_local_db
-			ensure_s3
-		fi
+		case "$1" in
+			-db) echo 1
+				shift
+				newdb
+			;;
+			-s3) 
+				shift
+				news3
+			;;
+			start) echo default
+				shift
+				newdb
+				news3
+			;;
+		esac
+		
 		find . -name "*.go" | entr -n -r go run "./main"
 		;;
 	db)
 		shift 
 		if [[ "${1:-}" == "connect" || "${1:-}" == "-c" ]]; then
-			psql "$DB_URL"
+			shift
+			psql "$DB_URL"  "$@"
 		else
 			echo "creating new db"
 			newdb

@@ -93,8 +93,6 @@ var migrations = []string{
 		sku TEXT NOT NULL,
 		userid UUID references  accounts(id),
 		status VARCHAR(50) NOT NULL DEFAULT 'pending',
-		-- this is the upload id
-		proff UUID,
 		reason TEXT NOT NULL DEFAULT '',
 		price NUMERIC(12,4) NOT NULL,
 		commision BIGINT NOT NULL,

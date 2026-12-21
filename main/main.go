@@ -180,7 +180,7 @@ func main() {
 	// dev seed: test@mail.com / Pass1234 + ADMIN_PUBKEY admin (idempotent)
 	if os.Getenv("ENV") != "PRODUCTION" {
 		seedCtx, seedCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := fb5.Seed(seedCtx, db); err != nil {
+		if _, err := fb5.Seed(seedCtx, db, rdb); err != nil {
 			log.Printf("seed: %v", err)
 		}
 		seedCancel()

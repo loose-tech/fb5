@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/loose-tech/fb5"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -12,76 +13,134 @@ import (
 )
 
 func TestProductInsert(t *testing.T) {
-	db, err := fb5.OpenDB()
-	require.NoError(t, err, "failed to open db")
-
-	product := fb5.NewProduct("productName", "this is description", decimal.NewFromFloat(10.5), 100)
-
-	// idempotent reruns: clean up before insert
-	_, err = db.Exec("DELETE FROM products WHERE id = $1", product.Id)
-	require.NoError(t, err, "cleanup delete")
-
-	tquery := `SELECT id FROM products WHERE id = $1`
-	var id string
-	row := db.QueryRow(tquery, product.Id)
-	err = row.Scan(&id)
-	require.ErrorIs(t, err, sql.ErrNoRows, "should be no rows before insert")
-	assert.Empty(t, id)
-
-	require.NoError(t, product.I(db, context.Background()), "should have saved")
-
-	row = db.QueryRow(tquery, product.Id)
-	require.NoError(t, row.Scan(&id))
-	assert.NotEmpty(t, id)
-	assert.Equal(t, product.Id, id)
-	t.Logf("id is %s", id)
-}
-
-// this is something added
-func TestProductAndOrderNew(t *testing.T) {
 	ctx := context.Background()
 	db, err := fb5.OpenDB()
-	require.NoError(t, err, "failed to open db")
-
-	product, err := fb5.NewRandProduct()
 	require.NoError(t, err)
-	require.NotNil(t, product, "shouldnt be nil")
 
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM products WHERE id = $1", product.Id)
+	p := fb5.NewProduct("tee", "desc", decimal.NewFromFloat(10.5), 100)
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM products WHERE id = $1`, p.Id) })
+
+	var found string
+	err = db.QueryRowContext(ctx, `SELECT id FROM products WHERE id = $1`, p.Id).Scan(&found)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	require.NoError(t, p.I(db, ctx))
+	assert.False(t, p.Crt.IsZero())
+
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM products WHERE id = $1`, p.Id).Scan(&found))
+	assert.Equal(t, p.Id, found)
+}
+
+func TestProductEdges(t *testing.T) {
+	ctx := context.Background()
+	db, err := fb5.OpenDB()
+	require.NoError(t, err)
+
+	t.Run("empty sku", func(t *testing.T) {
+		p := fb5.NewProductManual("", "", "item", "desc", decimal.NewFromInt(5), 1)
+		require.ErrorIs(t, p.I(db, ctx), fb5.ErrInvalidSku)
 	})
 
-	require.NoError(t, product.I(db, ctx), "failed to insert product")
+	t.Run("empty id", func(t *testing.T) {
+		p := fb5.NewProductManual("SKU-EDGE", "", "item", "desc", decimal.NewFromInt(5), 1)
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM products WHERE id = $1`, p.Id) })
 
-	order, err := fb5.NewOrder(ctx, product.Id, db)
-	require.NoError(t, err)
-	require.NotNil(t, order)
-
-	origPrice := order.Price
-	origCommision := order.Commision
-	origSku := order.Sku
-
-	t.Run("after updating product price and commission", func(t *testing.T) {
-		newPrice := product.Price.Add(decimal.NewFromInt(25)).Round(4)
-		newCommision := product.Commision + 15
-		newName := product.Name + "-updated"
-
-		_, err := db.ExecContext(ctx,
-			`UPDATE products SET name = $1, price = $2, commision = $3, up = now() WHERE id = $4`,
-			newName, newPrice, newCommision, product.Id,
-		)
-		require.NoError(t, err, "failed to update product")
-
-		assert.True(t, origPrice.Equal(order.Price), "order price should stay unchanged")
-		assert.Equal(t, origCommision, order.Commision, "order commission should stay unchanged")
-		assert.Equal(t, origSku, order.Sku, "order sku should stay unchanged")
+		require.NoError(t, p.I(db, ctx))
+		assert.NotEmpty(t, p.Id)
 	})
 
-	t.Run("new order after product update reflects updated values", func(t *testing.T) {
-		updatedOrder, err := fb5.NewOrder(ctx, product.Id, db)
+	t.Run("duplicate id", func(t *testing.T) {
+		p := fb5.NewProduct("dup", "desc", decimal.NewFromInt(12), 2)
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM products WHERE id = $1`, p.Id) })
+
+		require.NoError(t, p.I(db, ctx))
+		require.Error(t, p.I(db, ctx))
+	})
+}
+
+func TestOrderEdges(t *testing.T) {
+	ctx := context.Background()
+	db, err := fb5.OpenDB()
+	require.NoError(t, err)
+
+	t.Run("missing product", func(t *testing.T) {
+		ord, err := fb5.NewOrder(ctx, "00000000-0000-0000-0000-000000000000", db)
+		require.ErrorIs(t, err, sql.ErrNoRows)
+		assert.Nil(t, ord)
+	})
+
+	t.Run("snapshot immutability", func(t *testing.T) {
+		prod, err := fb5.NewRandProduct()
 		require.NoError(t, err)
-		assert.False(t, origPrice.Equal(updatedOrder.Price), "new order should pick up updated product price")
-		assert.NotEqual(t, origCommision, updatedOrder.Commision, "new order should pick up updated product commission")
-		assert.Equal(t, origSku, updatedOrder.Sku)
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM products WHERE id = $1`, prod.Id) })
+		require.NoError(t, prod.I(db, ctx))
+
+		ord, err := fb5.NewOrder(ctx, prod.Id, db)
+		require.NoError(t, err)
+		origPrice := ord.Price
+		origComm := ord.Commision
+
+		newPrice := prod.Price.Add(decimal.NewFromInt(25)).Round(4)
+		newComm := prod.Commision + 15
+		_, err = db.ExecContext(ctx,
+			`UPDATE products SET name = $1, price = $2, commision = $3, up = now() WHERE id = $4`,
+			prod.Name+"-upd", newPrice, newComm, prod.Id,
+		)
+		require.NoError(t, err)
+
+		assert.True(t, origPrice.Equal(ord.Price))
+		assert.Equal(t, origComm, ord.Commision)
+
+		next, err := fb5.NewOrder(ctx, prod.Id, db)
+		require.NoError(t, err)
+		assert.False(t, origPrice.Equal(next.Price))
+		assert.NotEqual(t, origComm, next.Commision)
+		assert.Equal(t, ord.Sku, next.Sku)
+	})
+
+	t.Run("user order", func(t *testing.T) {
+		var uid string
+		err := db.QueryRowContext(ctx, `SELECT id::text FROM accounts LIMIT 1`).Scan(&uid)
+		if err == sql.ErrNoRows {
+			t.Skip("no account row")
+		}
+		require.NoError(t, err)
+
+		prod, err := fb5.NewRandProduct()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(ctx, `DELETE FROM orders WHERE sku = $1`, prod.Sku)
+			_, _ = db.ExecContext(ctx, `DELETE FROM products WHERE id = $1`, prod.Id)
+		})
+		require.NoError(t, prod.I(db, ctx))
+
+		ord, err := fb5.NewOrder(ctx, prod.Id, db)
+		require.NoError(t, err)
+		ord.Id = uuid.NewString()
+		ord.User = uid
+
+		require.NoError(t, ord.I(db, ctx))
+
+		var status string
+		require.NoError(t, db.QueryRowContext(ctx,
+			`SELECT status FROM orders WHERE id = $1::uuid`, ord.Id,
+		).Scan(&status))
+		assert.Equal(t, "pending", status)
+
+		_, err = db.ExecContext(ctx,
+			`UPDATE orders SET status = 'approved', up = now() WHERE id = $1::uuid`,
+			ord.Id,
+		)
+		require.NoError(t, err)
+
+		require.NoError(t, db.QueryRowContext(ctx,
+			`SELECT status FROM orders WHERE id = $1::uuid`, ord.Id,
+		).Scan(&status))
+		assert.Equal(t, "approved", status)
+
+		list, err := fb5.GetOrders(ctx, db, -5, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 0, list.Offset)
+		assert.GreaterOrEqual(t, list.Count, int64(1))
 	})
 }

@@ -93,18 +93,25 @@ func (p *Product) I(db DB, ctx context.Context) error {
 	return nil
 }
 
+var ErrMissingUser = errors.New("missing user")
+
 func (o *Order) I(db DB, ctx context.Context) error {
-	id := o.Id
-	if id == "" {
-		id = uuid.NewString()
+	if o.User == "" {
+		return ErrMissingUser
 	}
-	query := `INSERT INTO orders (id, sku, price, commision) VALUES ($1, , $2, $3, $4)`
-	_, err := db.ExecContext(ctx, query, id, o.Price, o.Commision)
-	if err != nil {
-		return err
+	if o.Id == "" {
+		o.Id = uuid.NewString()
 	}
-	o.Id = id
-	return nil
+	if o.Status == "" {
+		o.Status = "pending"
+	}
+
+	const q = `
+		INSERT INTO orders (id, sku, userid,  price, commision)
+		VALUES ($1::uuid, $2, $3::uuid, $4, $5)
+	`
+	_, err := db.ExecContext(ctx, q, o.Id, o.Sku, o.User, o.Status, o.Price, o.Commision)
+	return err
 }
 
 func NewOrder(ctx context.Context, productId string, db DB) (*Order, error) {
