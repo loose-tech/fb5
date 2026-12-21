@@ -258,6 +258,7 @@ func NewSession(db DB, ctx context.Context, ad AuthData, provider, ip, ua string
 		Email: ad.Email,
 		Sub:   sub,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    provider,
 			ExpiresAt: jwt.NewNumericDate(now.Add(jwtTTL)),
 			IssuedAt:  jwt.NewNumericDate(now),
 		},
@@ -272,7 +273,6 @@ func NewSession(db DB, ctx context.Context, ad AuthData, provider, ip, ua string
 		return nil, err
 	}
 
-	fmt.Printf("\n\n\n this is the data to be saved\n\n\n  id=%s userid=%s expires=%v", Sha256Hex(raw), ad.Id, now.Add(sessTTL))
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO sessions (id, userid, expires) VALUES ($1, $2, $3)`,
 		Sha256Hex(raw), ad.Id, now.Add(sessTTL),
@@ -295,8 +295,8 @@ func NewSession(db DB, ctx context.Context, ad AuthData, provider, ip, ua string
 	return &SessionTokens{Access: access, Refresh: raw}, nil
 }
 
-// UserFromJWT verifies an access token and returns live identity from the db.
-func UserFromJWT(db DB, ctx context.Context, token string) (*AuthData, error) {
+// get claims fromt he token
+func ClaimsFromToken(token string) (*Claims, error) {
 	var claims Claims
 	t, err := jwt.ParseWithClaims(token, &claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -307,7 +307,7 @@ func UserFromJWT(db DB, ctx context.Context, token string) (*AuthData, error) {
 	if err != nil || !t.Valid || claims.Id == "" {
 		return nil, errors.New("invalid or expired access token")
 	}
-	return GetAuthDataById(ctx, db, claims.Id)
+	return &claims, nil
 }
 
 // SessionTokens is the cookie pair handed to the client.

@@ -8,6 +8,6 @@ import (
 func setupPassword(e *gin.Engine) {
 	e.Group("/password")
 	// for those who has password that does not exists
-	e.POST("/", server.AuthH, server.AppendPassH)
+	e.POST("/", server.AuthNoProvidersRequiredH, server.AppendPassH)
 
 }

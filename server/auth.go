@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -62,69 +63,54 @@ func reqInfo(c *gin.Context) (ip, ua string) {
 // }
 
 // set an admin expectations
-func AuthH(c *gin.Context) {
-	token, err := c.Cookie(fb5.AccessCookieName)
-	if err != nil || token == "" {
-		if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			token = strings.TrimPrefix(h, "Bearer ")
-		}
-	}
 
-	ad, err := fb5.UserFromJWT(db, c.Request.Context(), token)
-	if err != nil {
-		slog.Error("failed to get user from jwt", "err", err)
-		if raw, cerr := c.Cookie(fb5.RefreshCookieName); cerr == nil && raw != "" {
-			if toks, rerr := fb5.Refresh(db, c.Request.Context(), raw); rerr == nil {
-				fb5.SetCookies(c, toks)
-				ad, err = fb5.UserFromJWT(db, c.Request.Context(), toks.Access)
+func AuthH(providers []string, required bool) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		token, err := ctx.Cookie(fb5.AccessCookieName)
+		if err != nil || token == "" {
+			if h := ctx.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
+				token = strings.TrimPrefix(h, "Bearer ")
 			}
 		}
-	}
-	if err != nil || ad == nil {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		return
-	}
-
-	c.Set("userid", ad.Id)
-	c.Set("user_id", ad.Id) // legacy key — view.go/upload.go read this
-	c.Set("email", ad.Email)
-	c.Set("sub", ad.Sub)
-	fmt.Printf("%+v", ad)
-	c.Next()
-
-}
-
-func IsAuthH(ctx *gin.Context) error {
-	token, err := ctx.Cookie(fb5.AccessCookieName)
-	if err != nil || token == "" {
-		if h := ctx.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			token = strings.TrimPrefix(h, "Bearer ")
-		}
-		return err
-	}
-	ad, err := fb5.UserFromJWT(db, ctx, token)
-	if err != nil {
-		slog.Error("failed to get user from jwt", "err", err)
-		if raw, cerr := ctx.Cookie(fb5.RefreshCookieName); cerr == nil && raw != "" {
-			if toks, rerr := fb5.Refresh(db, ctx.Request.Context(), raw); rerr == nil {
-				fb5.SetCookies(ctx, toks)
-				ad, err = fb5.UserFromJWT(db, ctx.Request.Context(), toks.Access)
-				return err
+		claim, err := fb5.ClaimsFromToken(token)
+		if err != nil {
+			slog.Error("failed to get user from jwt", "err", err)
+			if raw, cerr := ctx.Cookie(fb5.RefreshCookieName); cerr == nil && raw != "" {
+				if toks, rerr := fb5.Refresh(db, ctx, raw); rerr == nil {
+					fb5.SetCookies(ctx, toks)
+					claim, err = fb5.ClaimsFromToken(toks.Access)
+				}
 			}
 		}
-		return err
+		if required {
+			if err != nil || claim == nil {
+				SW().Send(ctx, http.StatusBadRequest)
+				return
+			}
+			if len(providers) > 0 && !slices.Contains(providers, claim.Issuer) {
+				Res().Set("autenticated", "forbiden").Send(ctx, http.StatusForbidden)
+				return
+			}
+		}
+
+		ctx.Set("claim", claim)
+		ctx.Set("claim-error", err)
+		if claim != nil {
+			ctx.Set("userid", claim.Id)
+			ctx.Set("user_id", claim.Id)
+			ctx.Set("email", claim.Email)
+			ctx.Set("sub", claim.Sub)
+		}
+		ctx.Next()
+
 	}
-	if err != nil || ad == nil {
-		return err
-	}
-	ctx.Set("userid", ad.Id)
-	ctx.Set("user_id", ad.Id) // legacy key — view.go/upload.go read this
-	ctx.Set("email", ad.Email)
-	ctx.Set("sub", ad.Sub)
-	ctx.Set("logged", true)
-	ctx.Next()
-	return nil
 }
+
+var AuthNoProvidersRequiredH = AuthH(nil, true)
+var AuthNoProvidersH = AuthH(nil, false)
+
+var ShopProvider = []string{"shop"}
+var CoreProvider = []string{"core", "google"}
 
 // the signup
 func SignupH(ctx *gin.Context) {
@@ -149,7 +135,6 @@ func SignupH(ctx *gin.Context) {
 		Res().E(err.Error()).Send(ctx, http.StatusInternalServerError)
 		return
 	}
-
 	ad := &fb5.AuthData{Email: email}
 	acc, err := fb5.NewAccount("")
 	if err != nil {
@@ -158,7 +143,7 @@ func SignupH(ctx *gin.Context) {
 	}
 
 	ad.Id = acc.Id
-	tx, err := db.BeginTx(ctx.Request.Context(), nil)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		Res().E(err.Error()).Send(ctx, http.StatusInternalServerError)
 		return
@@ -188,10 +173,10 @@ func SignupH(ctx *gin.Context) {
 
 	code := fb5.NewCode()
 	// send email for verify
-	fb5.IssueCode(ctx, email, "auth", code)
+	fb5.IssueCode(ctx, email, "core", code)
 	// NOTE: send it
 	resp := gin.H{
-		"message":  "signed up — verify your email",
+		"message":  "signed up successful",
 		"userid":   ad.Id,
 		"email":    ad.Email,
 		"verified": false,
@@ -236,7 +221,7 @@ func Refresh(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing refresh token"})
 		return
 	}
-	toks, err := fb5.Refresh(db, c.Request.Context(), raw)
+	toks, err := fb5.Refresh(db, c, raw)
 	if err != nil {
 		fb5.ClearCookies(c)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
@@ -275,7 +260,7 @@ var LogoutH gin.HandlerFunc = func(ctx *gin.Context) {
 
 // // VerifyConfirm is the link target for email verification.
 // func (h *AuthHandlers) VerifyConfirm(c *gin.Context) {
-// 	// if err := h.auth.VerifyByLink(c.Request.Context(), c.Query("t")); err != nil {
+// 	// if err := h.auth.VerifyByLink(c, c.Query("t")); err != nil {
 // 	// 	c.Redirect(http.StatusFound, h.frontendURL+"/auth/core?err="+url.QueryEscape("verify link invalid or expired"))
 // 	// 	return
 // 	// }
@@ -300,7 +285,7 @@ var LogoutH gin.HandlerFunc = func(ctx *gin.Context) {
 // ShopConfirm is the link target for magic sign-in — logs in and lands home.
 // NOTE: this is an H this completes the shop login
 func ShopConfirm(c *gin.Context) {
-	ctx := c.Request.Context()
+	ctx := c
 	ip, ua := reqInfo(c)
 	token := c.Query("t")
 	email := c.Query("email")
@@ -342,7 +327,7 @@ var VerifyH gin.HandlerFunc = func(ctx *gin.Context) {
 		SW().Send(ctx, 400)
 		return
 	}
-	if err := fb5.VerifyEmail(ctx, "auth", code); err != nil {
+	if err := fb5.VerifyEmail(ctx, "core", code); err != nil {
 		slog.Error("failed to verify email", "code", code, "err", err)
 		SW().Send(ctx, 400)
 		return
@@ -363,7 +348,7 @@ func AdminSignH(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "nonce and sig required"})
 		return
 	}
-	if err := fb5.AdminSign(ctx.Request.Context(), req.Nonce, req.Sig); err != nil {
+	if err := fb5.AdminSign(ctx, req.Nonce, req.Sig); err != nil {
 		ctx.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 		return
 	}
@@ -387,4 +372,13 @@ func IsAdminH(ctx *gin.Context) {
 	}
 	ctx.Set("is_admin", true)
 	ctx.Next()
+}
+
+func GetClaims(ctx *gin.Context) *fb5.Claims {
+	v, ok := ctx.Get("claims")
+	if !ok {
+		slog.Info("no claims found")
+		return nil
+	}
+	return v.(*fb5.Claims)
 }

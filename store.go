@@ -110,7 +110,7 @@ func (o *Order) I(db DB, ctx context.Context) error {
 		INSERT INTO orders (id, sku, userid,  price, commision)
 		VALUES ($1::uuid, $2, $3::uuid, $4, $5)
 	`
-	_, err := db.ExecContext(ctx, q, o.Id, o.Sku, o.User, o.Status, o.Price, o.Commision)
+	_, err := db.ExecContext(ctx, q, o.Id, o.Sku, o.User, o.Price, o.Commision)
 	return err
 }
 
@@ -261,7 +261,6 @@ func GetOrders(ctx context.Context, db DB, offset, limit int) (OrderList, error)
 			userid,
 			sku,
 			status,
-			proff,
 			reason,
 			price,
 			commision,
@@ -287,7 +286,6 @@ func GetOrders(ctx context.Context, db DB, offset, limit int) (OrderList, error)
 			&item.User,
 			&item.Sku,
 			&item.Status,
-			&item.Proff,
 			&item.CanceledReason,
 			&item.Price,
 			&item.Commision,

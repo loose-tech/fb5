@@ -116,3 +116,10 @@ func mustLogged(ctx *gin.Context) (*fb5.AuthData, error) {
 
 	return ad, nil
 }
+
+// this is the new claims
+func getClaims(ctx *gin.Context) (*fb5.Claims, error) {
+	c, _ := ctx.Get("claim")
+	err, _ := ctx.Get("claim-error")
+	return c.(*fb5.Claims), err.(error)
+}
