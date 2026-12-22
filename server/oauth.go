@@ -27,6 +27,11 @@ const oauthStateCookie = "oauth_state"
 var frontendURL = fb5.APPURL
 
 func GoogleStart(c *gin.Context) {
+	shop := c.Query("mode") == "shop"
+	name := oauthStateCookie
+	if shop {
+		name = name + "_" + "shop"
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not start oauth"})
@@ -41,7 +46,7 @@ func GoogleStart(c *gin.Context) {
 		MaxAge: int((10 * time.Minute).Seconds()),
 	})
 
-	authURL, err := GoogleURL(state)
+	authURL, err := GoogleURL(state, shop)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 		return
@@ -66,6 +71,7 @@ func GoogleCallback(c *gin.Context) {
 
 	code := c.Query("code")
 	state := c.Query("state")
+	mode := c.Query("mode")
 	stateCookie, err := c.Cookie(oauthStateCookie)
 	if code == "" || err != nil || stateCookie == "" || stateCookie != state {
 		c.Redirect(http.StatusFound, frontendURL+"/auth?err="+url.QueryEscape("oauth state mismatch"))
@@ -78,7 +84,7 @@ func GoogleCallback(c *gin.Context) {
 	})
 
 	ip, ua := reqInfo(c)
-	ad, toks, err := GoogleLogin(tx, c, code, ip, ua)
+	ad, toks, err := GoogleLogin(tx, c, code, ip, ua, mode == "shop")
 	if err != nil {
 		slog.Error("failed login by google", "err", err)
 		c.Redirect(http.StatusFound, frontendURL+"/auth?err="+url.QueryEscape("google login failed"))
@@ -95,11 +101,11 @@ func GoogleCallback(c *gin.Context) {
 
 var hclient *http.Client = &http.Client{Timeout: 15 * time.Second}
 
-func GoogleURL(state string) (string, error) {
+func GoogleURL(state string, shop bool) (string, error) {
 	enabled := fb5.GoogleId != "" && fb5.GoogleSecret != "" && fb5.GoogleRedir != ""
 	if !enabled {
 		slog.Error("google not enabled", "id", fb5.GoogleId, "secret", fb5.GoogleSecret, "redir", fb5.GoogleRedir)
-		return "", errors.New("google auth not configured (need GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI)")
+		return "", errors.New("google auth not configured")
 	}
 	q := url.Values{}
 	q.Set("client_id", fb5.GoogleId)
@@ -107,6 +113,9 @@ func GoogleURL(state string) (string, error) {
 	q.Set("response_type", "code")
 	q.Set("scope", "openid email profile")
 	q.Set("state", state)
+	if shop {
+		q.Set("mode", "shop")
+	}
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode(), nil
 }
 
@@ -262,7 +271,7 @@ func LinkSub(db fb5.DB, ctx context.Context, email, sub string) error {
 
 // GoogleLogin exchanges an authorization code and starts a session. Existing
 // email+password identity gets linked via sub; new emails get a google row.
-func GoogleLogin(db fb5.DB, ctx context.Context, code, ip, ua string) (*fb5.AuthData, *fb5.SessionTokens, error) {
+func GoogleLogin(db fb5.DB, ctx context.Context, code, ip, ua string, shop bool) (*fb5.AuthData, *fb5.SessionTokens, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("client_id", fb5.GoogleId)
@@ -332,7 +341,10 @@ func GoogleLogin(db fb5.DB, ctx context.Context, code, ip, ua string) (*fb5.Auth
 		ad.Sub = claims.Sub
 	}
 
-	slog.Info("\n\nthe id\n", "id", ad.Id)
+	var issuer = "google"
+	if shop {
+		issuer = issuer + "-" + "shop"
+	}
 	toks, err := fb5.NewSession(db, ctx, *ad, "google", ip, ua)
 	return ad, toks, err
 }

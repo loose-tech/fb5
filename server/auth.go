@@ -109,7 +109,7 @@ func AuthH(providers []string, required bool) gin.HandlerFunc {
 var AuthNoProvidersRequiredH = AuthH(nil, true)
 var AuthNoProvidersH = AuthH(nil, false)
 
-var ShopProvider = []string{"shop"}
+var ShopProvider = []string{"shop", "google-shop"}
 var CoreProvider = []string{"core", "google"}
 
 // the signup

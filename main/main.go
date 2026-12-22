@@ -196,6 +196,7 @@ func main() {
 	serve.POST("/refresh", server.Refresh)
 	serve.POST("/logout", server.AuthNoProvidersRequiredH, server.LogoutH)
 	serve.GET("/me", server.AuthNoProvidersRequiredH, server.MeH)
+	serve.GET("/me2", server.AuthH(server.ShopProvider, true), server.MeH)
 	// serve.GET("/reset/confirm", server.ResetConfirm)
 	// serve.GET("/verify/confirm", server.VerifyConfirm)
 	serve.GET("/shop/confirm", server.ShopConfirm)

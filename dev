@@ -108,24 +108,31 @@ case "$cmd" in
 		shift 
 		cd app && pnpm dev 
 		;;
-	run)
-		shift 
-		case "$1" in
-			-db) echo 1
-				shift
-				newdb
-			;;
-			-s3) 
-				shift
-				news3
-			;;
-			start) echo default
-				shift
-				newdb
-				news3
-			;;
-		esac
-		
+run)
+		shift
+		while [[ $# -gt 0 ]]; do
+			case "$1" in
+				-db)
+					newdb
+					shift
+					;;
+				-s3)
+					news3
+					shift
+					;;
+				start)
+					newdb
+					news3
+					shift
+					;;
+				*)
+					echo "Unknown run option: $1" >&2
+					exit 1
+					;;
+			esac
+		done
+		ensure_local_db
+		ensure_s3
 		find . -name "*.go" | entr -n -r go run "./main"
 		;;
 	db)
