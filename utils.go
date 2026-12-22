@@ -37,18 +37,20 @@ var GoogleSecret string = os.Getenv("GOOGLE_CLIENT_SECRET")
 var GoogleRedir string = EnvOr("GOOGLE_REDIRECT_URI", "http://localhost:5000/auth/callback")
 var GoogleId string = os.Getenv("GOOGLE_CLIENT_ID")
 
-func SetDB(a *sql.DB) {
-	if a == nil {
-		log.Fatalf("db is nil")
+func InitalizeDB(db *sql.DB, rdb *redis.Client) {
+	if db == nil || rdb == nil {
+		slog.Warn("failed to connect to db")
+		panic("db or rdb is nil")
 	}
-	db = a
 }
 
-func SetRDB(a *redis.Client) {
-	if a == nil {
-		log.Fatalf("rdb is nil")
-	}
-	rdb = a
+func DBs() (*sql.DB, *redis.Client) {
+	return db, rdb
+}
+
+func InitDbs() (*sql.DB, *redis.Client) {
+	Init()
+	return db, rdb
 }
 
 // the url of the client
@@ -69,7 +71,7 @@ func init() {
 // OpenDB opens a pgx pool from DB_URL (default: local bentadb).
 // Caller decides what to do on error — no log.Fatal here so tests
 // don't require a live database.
-func OpenDB() (*sql.DB, error) {
+func opendb() (*sql.DB, error) {
 	dsn := os.Getenv("DB_URL")
 	if dsn == "" {
 		dsn = "postgres://postgres:Password1@localhost:53809/benta?sslmode=disable"
@@ -106,7 +108,7 @@ func OpenDB() (*sql.DB, error) {
 }
 
 // open redis
-func OpenRedis() (*redis.Client, error) {
+func openrdb() (*redis.Client, error) {
 	rawURL := os.Getenv("RDB_URL")
 	if rawURL == "" {
 		rawURL = "redis://localhost:6379"
@@ -127,6 +129,18 @@ func OpenRedis() (*redis.Client, error) {
 	}
 
 	return rdb, nil
+}
+
+func Init() {
+	var err error
+	db, err = opendb()
+	if err != nil {
+		panic(fmt.Sprintf("failed to connect to db %s", err.Error()))
+	}
+	rdb, err = openrdb()
+	if err != nil {
+		panic(fmt.Sprintf("failed to connect to rdb %s", err.Error()))
+	}
 }
 
 type DB interface {

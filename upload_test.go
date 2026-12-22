@@ -31,29 +31,20 @@ type vaultTestDeps struct {
 }
 
 func setupVaultTestDeps(t *testing.T) vaultTestDeps {
+	fb5.Init()
+	db, rdb := fb5.DBs()
 	t.Helper()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-
-	sqlDB, err := fb5.OpenDB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-
-	rdb, err := fb5.OpenRedis()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = rdb.Close() })
 
 	store, err := fb5.ConnectS3(fb5.PRODUCTION)
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureBucket(ctx, fb5.BUCKETNAME))
 
-	fb5.SetDB(sqlDB)
-	fb5.SetRDB(rdb)
 	fb5.SetStore(store)
 	t.Cleanup(func() { fb5.SetStore(nil) })
 
-	return vaultTestDeps{ctx: ctx, db: sqlDB, rdb: rdb, store: store}
+	return vaultTestDeps{ctx: ctx, db: db, rdb: rdb, store: store}
 }
 
 func registerCleanup(t *testing.T, deps vaultTestDeps, id, blob string) {

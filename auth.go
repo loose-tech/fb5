@@ -62,6 +62,11 @@ type AuthData struct {
 	Up        *time.Time
 }
 
+type AuthInfo struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
 func AuthByEmail(ctx context.Context, db DB, email string) (*AuthData, string, error) {
 	var ad AuthData
 	var hash string

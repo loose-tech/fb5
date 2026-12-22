@@ -50,6 +50,9 @@ type serverTestDeps struct {
 }
 
 func setupServerTest(t *testing.T) serverTestDeps {
+	fb5.Init()
+	db, rdb := fb5.DBs()
+	server.Init()
 	t.Helper()
 	if os.Getenv("DB_URL") == "" {
 		t.Skip("set DB_URL to run server handler tests")
@@ -59,23 +62,10 @@ func setupServerTest(t *testing.T) serverTestDeps {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 
-	sqlDB, err := fb5.OpenDB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-
-	rdb, err := fb5.OpenRedis()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = rdb.Close() })
-
 	store, err := fb5.ConnectS3(fb5.PRODUCTION)
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureBucket(ctx, fb5.BUCKETNAME))
-
-	fb5.SetDB(sqlDB)
-	fb5.SetRDB(rdb)
 	fb5.SetStore(store)
-	server.SetDB(sqlDB)
-	server.SetRDB(rdb)
 
 	userID := uuid.NewString()
 	r := gin.New()
@@ -90,7 +80,7 @@ func setupServerTest(t *testing.T) serverTestDeps {
 
 	cleanup := func(id, blob string) {
 		if id != "" {
-			_, _ = sqlDB.ExecContext(ctx, `DELETE FROM files WHERE id = $1::uuid`, id)
+			_, _ = db.ExecContext(ctx, `DELETE FROM files WHERE id = $1::uuid`, id)
 		}
 		if blob != "" {
 			_ = store.Delete(ctx, fb5.BUCKETNAME, blob)
@@ -100,7 +90,7 @@ func setupServerTest(t *testing.T) serverTestDeps {
 	return serverTestDeps{
 		router:  r,
 		ctx:     ctx,
-		db:      sqlDB,
+		db:      db,
 		rdb:     rdb,
 		cleanup: cleanup,
 	}
@@ -173,7 +163,9 @@ func TestUpload2H(t *testing.T) {
 		req.Header.Set("Content-Type", ct)
 		w := httptest.NewRecorder()
 		deps.router.ServeHTTP(w, req)
+		// out := map[string]any{}
 
+		t.Logf("this is the dta %+v", w.Body)
 		require.Equal(t, http.StatusOK, w.Code)
 		var resp uploadEnvelope
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))

@@ -14,14 +14,13 @@ import (
 
 func TestProductInsert(t *testing.T) {
 	ctx := context.Background()
-	db, err := fb5.OpenDB()
-	require.NoError(t, err)
-
+	fb5.Init()
+	db, _ := fb5.DBs()
 	p := fb5.NewProduct("tee", "desc", decimal.NewFromFloat(10.5), 100)
 	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM products WHERE id = $1`, p.Id) })
 
 	var found string
-	err = db.QueryRowContext(ctx, `SELECT id FROM products WHERE id = $1`, p.Id).Scan(&found)
+	err := db.QueryRowContext(ctx, `SELECT id FROM products WHERE id = $1`, p.Id).Scan(&found)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 
 	require.NoError(t, p.I(db, ctx))
@@ -33,8 +32,7 @@ func TestProductInsert(t *testing.T) {
 
 func TestProductEdges(t *testing.T) {
 	ctx := context.Background()
-	db, err := fb5.OpenDB()
-	require.NoError(t, err)
+	db, _ := fb5.InitDbs()
 
 	t.Run("empty sku", func(t *testing.T) {
 		p := fb5.NewProductManual("", "", "item", "desc", decimal.NewFromInt(5), 1)
@@ -59,9 +57,9 @@ func TestProductEdges(t *testing.T) {
 }
 
 func TestOrderEdges(t *testing.T) {
+	fb5.Init()
+	db, _ := fb5.DBs()
 	ctx := context.Background()
-	db, err := fb5.OpenDB()
-	require.NoError(t, err)
 
 	t.Run("missing product", func(t *testing.T) {
 		ord, err := fb5.NewOrder(ctx, "00000000-0000-0000-0000-000000000000", db)

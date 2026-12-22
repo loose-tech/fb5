@@ -8,8 +8,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/loose-tech/fb5"
+	"github.com/redis/go-redis/v9"
 )
 
+var db *sql.DB
+var rdb *redis.Client
+
+func Init() {
+	db, rdb = fb5.DBs()
+}
 func GetData(ctx *gin.Context, data any) error {
 	if err := ctx.ShouldBindJSON(&data); err != nil {
 		ctx.JSON(http.StatusUnprocessableEntity, gin.H{"success": false, "message": "invalid data"})

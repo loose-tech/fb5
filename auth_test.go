@@ -25,23 +25,12 @@ import (
 
 func openAuthDB(t *testing.T) *sql.DB {
 	t.Helper()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	db, err := fb5.OpenDB()
-	if err != nil {
-		t.Skipf("no SQL DB: %v", err)
-	}
+	db, _ := fb5.InitDbs()
+	server.Init()
 	require.NoError(t, db.PingContext(ctx))
 
-	fb5.SetDB(db)
-	server.Init(db)
-	server.SetDB(db)
-	if rdb, rerr := fb5.OpenRedis(); rerr == nil {
-		fb5.SetRDB(rdb)
-		server.SetRDB(rdb)
-	}
 	return db
 }
 

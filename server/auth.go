@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -13,56 +12,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/loose-tech/fb5"
-	"github.com/redis/go-redis/v9"
 )
-
-func SetDB(a *sql.DB) {
-	if a == nil {
-		log.Fatalf("db is nil")
-	}
-	db = a
-}
-
-func SetRDB(a *redis.Client) {
-	if a == nil {
-		log.Fatalf("rdb is nil")
-	}
-	rdb = a
-}
-
-// AuthHandlers wires the own-auth service to gin routes:
-//
-//	core:  POST /signup /login /forgot /reset /verify /pass (auth) GET /auth/google /auth/callback shop:  POST /shop /shop/verify admin: POST /admin/nonce /admin/sign
-//	all:   POST /refresh /logout, GET /me (auth)
 
 func reqInfo(c *gin.Context) (ip, ua string) {
 	return c.ClientIP(), c.Request.UserAgent()
 }
-
-// // NOTE: delte  it after this is shit
-// func bindCreds(c *gin.Context) (string, string, bool) {
-// 	var req fb5.CredentialsRequest
-// 	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Password == "" {
-// 		c.JSON(http.StatusBadRequest, gin.H{"error": "email and password required"})
-// 		return "", "", false
-// 	}
-// 	return req.Email, req.Password, true
-// }
-//
-// // get code and email
-// func bindEmail(c *gin.Context) (string, bool) {
-// 	var req struct {
-// 		Email string `json:"email"`
-// 		Code  string `json:"code"`
-// 	}
-// 	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" {
-// 		c.JSON(http.StatusBadRequest, gin.H{"error": "email required"})
-// 		return "", false
-// 	}
-// 	return req.Email, true
-// }
-
-// set an admin expectations
 
 func AuthH(providers []string, required bool) gin.HandlerFunc {
 	return func(ctx *gin.Context) {

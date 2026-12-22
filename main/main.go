@@ -124,6 +124,10 @@ func init() {
 	}))
 	slog.SetDefault(logger)
 	fb5.SetAdminPubKey(loadAdminPubKey())
+
+	db, rdb = fb5.InitDbs()
+	server.Init()
+
 }
 func main() {
 	store := initStorage()
@@ -131,24 +135,10 @@ func main() {
 	if port == "" {
 		port = "5000"
 	}
-
 	serve := gin.New()
 	serve.Use(gin.Logger(), gin.Recovery(), cors())
 
 	// postgres from compose — metadata + migrations live here
-	var err error
-	db, err = fb5.OpenDB()
-	if err != nil {
-		log.Fatalf("db: %v", err)
-	}
-	server.SetDB(db)
-	fb5.SetDB(db)
-	rdb, err = fb5.OpenRedis()
-	if err != nil {
-		log.Fatalf("rdb: %v", err)
-	}
-	fb5.SetRDB(rdb)
-	server.SetRDB(rdb)
 	defer db.Close()
 	defer rdb.Close()
 
